@@ -148,6 +148,18 @@ async function ensureUsageTable() {
         await prisma.$executeRawUnsafe(
           `ALTER TABLE "CorpCardUsage" ADD COLUMN IF NOT EXISTS "returnType" TEXT NOT NULL DEFAULT ''`
         );
+        // 카드 소속과 usage.unitId 가 다른 진행건 = 보드에 안 보이는 고아 잠금 → 반납 완료 처리
+        await prisma.$executeRawUnsafe(`
+          UPDATE "CorpCardUsage" AS u
+          SET
+            "status" = 'RETURNED',
+            "returnedAt" = COALESCE(u."returnedAt", u."expectedReturnAt", CURRENT_TIMESTAMP),
+            "updatedAt" = CURRENT_TIMESTAMP
+          FROM "CorpCard" AS c
+          WHERE u."cardId" = c."id"
+            AND u."status" IN ('RESERVED', 'CHECKOUT_PENDING', 'CHECKED_OUT', 'RETURNING')
+            AND u."unitId" IS DISTINCT FROM c."unitId"
+        `);
       } catch (error) {
         tableReady = null;
         console.warn('[corp-card board] table ensure skipped', error);
@@ -292,17 +304,21 @@ function mapAuthUnits(auth: BoardAuth): OrgUnitRow[] {
   }));
 }
 
+function isBoardTotalScope(auth: BoardAuth) {
+  return (
+    auth.permission.isMaster ||
+    auth.permission.myRole === 'LV_1' ||
+    String(auth.permission.viewScope || '').toUpperCase() === 'TOTAL' ||
+    String(auth.permission.editScope || '').toUpperCase() === 'TOTAL'
+  );
+}
+
 /** GET/쓰기 공통 — TOTAL·Master·LV_1은 전사 unit, 그 외는 view/edit 스코프 */
 function resolveBoardScopeIds(auth: BoardAuth): string[] {
   const myUnit = auth.user?.unit as { id?: string } | null | undefined;
   const myUnitId = String(myUnit?.id || auth.user?.unit_id || '').trim();
   const allUnits = mapAuthUnits(auth);
-  const isTotal =
-    auth.permission.isMaster ||
-    auth.permission.myRole === 'LV_1' ||
-    String(auth.permission.viewScope || '').toUpperCase() === 'TOTAL' ||
-    String(auth.permission.editScope || '').toUpperCase() === 'TOTAL';
-  if (isTotal) {
+  if (isBoardTotalScope(auth)) {
     return allUnits.map((u) => u.id).filter(Boolean);
   }
   if (!myUnitId) return [];
@@ -420,23 +436,36 @@ export async function GET(_req: Request) {
         AND COALESCE(c."status", 'ACTIVE') <> 'SUSPENDED'
       ORDER BY c."createdAt" ASC, c."id" ASC
     `;
-    const items = await prisma.$queryRaw<UsageRow[]>`
-      SELECT * FROM "CorpCardUsage"
-      WHERE "unitId" IN (${scopeSql})
-      ORDER BY "createdAt" DESC
-    `;
+    const cardIds = cards.map((c) => c.id).filter(Boolean);
+    // 진행건은 cardId 기준(소속 unitId 스냅샷 어긋나도 점유 누락 방지)
+    const items =
+      cardIds.length > 0
+        ? await prisma.$queryRaw<UsageRow[]>`
+            SELECT * FROM "CorpCardUsage"
+            WHERE "cardId" IN (${Prisma.join(cardIds.map((id) => Prisma.sql`${id}`))})
+               OR "unitId" IN (${scopeSql})
+            ORDER BY "createdAt" DESC
+          `
+        : await prisma.$queryRaw<UsageRow[]>`
+            SELECT * FROM "CorpCardUsage"
+            WHERE "unitId" IN (${scopeSql})
+            ORDER BY "createdAt" DESC
+          `;
     const openByCard = new Map<string, UsageRow>();
     for (const row of items) {
       if (!OPEN_STATUSES.has(row.status)) continue;
       if (!openByCard.has(row.cardId)) openByCard.set(row.cardId, row);
     }
 
+    const totalScope = isBoardTotalScope(auth);
     return NextResponse.json({
       ok: true,
       path: MENU_PATH,
       userName: auth.user?.name || '',
       userId: auth.user?.id || '',
       canEdit: Boolean(auth.permission?.isEditor),
+      isLv1: auth.permission.myRole === 'LV_1',
+      boardScope: totalScope ? 'TOTAL' : 'UNIT',
       myUnitId,
       myUnitName: myUnit?.unit_name || '',
       cards: cards.map((card) => {
@@ -545,7 +574,14 @@ export async function POST(req: Request) {
     const nowWallTs = nowWall();
     const scopeIds = resolveBoardScopeIds(auth);
 
-    if (action === 'RESERVE' || action === 'CHECKOUT' || action === 'RETURN') {
+    if (action === 'RESERVE') {
+      return NextResponse.json(
+        { error: '예약 기능은 종료되었습니다. 수령으로 신청해 주세요.' },
+        { status: 400 }
+      );
+    }
+
+    if (action === 'CHECKOUT' || action === 'RETURN') {
       const cardId = String(body.cardId || '').trim();
       if (!cardId) return NextResponse.json({ error: '카드를 선택해 주세요.' }, { status: 400 });
       const card = await findCard(cardId);
@@ -558,59 +594,6 @@ export async function POST(req: Request) {
       }
       const open = await findOpenUsage(cardId);
       const unitName = card.liveUnitName || card.unitName;
-
-      if (action === 'RESERVE') {
-        const reservedAt = parseKstDateTime(body.reservedAt);
-        const expectedReturnAt = parseKstDateTime(body.expectedReturnAt);
-        const reservedAtWall = wallFromInput(body.reservedAt);
-        const expectedReturnAtWall = wallFromInput(body.expectedReturnAt);
-        if (!reservedAt || !reservedAtWall) {
-          return NextResponse.json({ error: '반출 예정 일시를 선택해 주세요.' }, { status: 400 });
-        }
-        if (!expectedReturnAt || !expectedReturnAtWall) {
-          return NextResponse.json({ error: '반납 예정 일시를 선택해 주세요.' }, { status: 400 });
-        }
-        if (expectedReturnAt.getTime() <= reservedAt.getTime()) {
-          return NextResponse.json(
-            { error: '반납 예정 일시는 반출 예정 일시보다 이후여야 합니다.' },
-            { status: 400 }
-          );
-        }
-        const blocking = await findBlockingUsage(cardId, reservedAt, expectedReturnAt);
-        if (blocking?.status === 'CHECKED_OUT' || blocking?.status === 'CHECKOUT_PENDING') {
-          return NextResponse.json(
-            {
-              error:
-                blocking.status === 'CHECKOUT_PENDING'
-                  ? '반출 대기중인 카드입니다.'
-                  : '이미 대여 중인 카드입니다.',
-            },
-            { status: 400 }
-          );
-        }
-        if (blocking) {
-          return NextResponse.json(
-            { error: '선택한 시간에 이미 예약된 카드입니다.' },
-            { status: 400 }
-          );
-        }
-        const id = randomUUID();
-        const place = clipText(body.place);
-        const purpose = clipText(body.purpose);
-        await prisma.$executeRaw`
-          INSERT INTO "CorpCardUsage" (
-            "id", "cardId", "unitId", "unitName", "cardName", "issuer", "last4",
-            "userId", "userName", "userEmail", "place", "purpose",
-            "reservedAt", "expectedReturnAt", "status", "createdAt", "updatedAt"
-          ) VALUES (
-            ${id}, ${card.id}, ${card.unitId}, ${unitName}, ${card.name}, ${String(card.issuer || '')}, ${card.last4},
-            ${userId}, ${actor}, ${userEmail}, ${place}, ${purpose},
-            ${tsSql(reservedAtWall)}, ${tsSql(expectedReturnAtWall)}, ${'RESERVED'}, ${now}, ${now}
-          )
-        `;
-        const created = await findUsage(id);
-        return NextResponse.json({ ok: true, item: created ? serializeUsage(created) : null });
-      }
 
       if (action === 'CHECKOUT') {
         const checkoutAt = parseKstDateTime(body.checkoutAt);
@@ -637,14 +620,49 @@ export async function POST(req: Request) {
         if (!purpose) {
           return NextResponse.json({ error: '사용목적을 입력해 주세요.' }, { status: 400 });
         }
-        const pickupType = String(body.pickupType || '').trim().toUpperCase() === 'PROXY' ? 'PROXY' : 'SELF';
+        const pickupType =
+          String(body.pickupType || '').trim().toUpperCase() === 'PROXY' ? 'PROXY' : 'SELF';
         const pickupName =
-          pickupType === 'PROXY'
-            ? clipText(body.pickupName, 100)
-            : actor;
+          pickupType === 'PROXY' ? clipText(body.pickupName, 100) : actor;
         if (pickupType === 'PROXY' && !pickupName) {
           return NextResponse.json({ error: '대리 수령자를 선택해 주세요.' }, { status: 400 });
         }
+
+        // 대리수령: 기안자(applicant)와 실물 수령자(pickup)를 분리 저장 — 로그인 사용자가 곧 기안자가 아님
+        let checkoutUserId = userId;
+        let checkoutUserName = actor;
+        let checkoutUserEmail = userEmail;
+        if (pickupType === 'PROXY') {
+          const applicantUserId = String(body.applicantUserId || '').trim();
+          const applicantName = clipText(body.applicantName, 100);
+          if (!applicantUserId || !applicantName) {
+            return NextResponse.json({ error: '기안자를 선택해 주세요.' }, { status: 400 });
+          }
+          if (applicantName === pickupName) {
+            return NextResponse.json(
+              { error: '기안자와 대리 수령자는 다른 사람으로 선택해 주세요.' },
+              { status: 400 }
+            );
+          }
+          const applicant = await prisma.user.findFirst({
+            where: {
+              id: applicantUserId,
+              status: 'Active',
+              unit_id: card.unitId,
+            },
+            select: { id: true, name: true, email: true },
+          });
+          if (!applicant || clipText(applicant.name, 100) !== applicantName) {
+            return NextResponse.json(
+              { error: '선택한 기안자를 확인할 수 없습니다.' },
+              { status: 400 }
+            );
+          }
+          checkoutUserId = applicant.id;
+          checkoutUserName = applicantName;
+          checkoutUserEmail = String(applicant.email || userEmail || '').trim();
+        }
+
         if (open?.status === 'RETURNING') {
           return NextResponse.json({ error: '반납 대기중인 카드입니다.' }, { status: 400 });
         }
@@ -662,9 +680,9 @@ export async function POST(req: Request) {
               "expectedReturnAt" = ${tsSql(expectedReturnAtWall)},
               "place" = ${place},
               "purpose" = ${purpose},
-              "userId" = ${userId},
-              "userName" = ${actor},
-              "userEmail" = ${userEmail},
+              "userId" = ${checkoutUserId},
+              "userName" = ${checkoutUserName},
+              "userEmail" = ${checkoutUserEmail},
               "pickupType" = ${pickupType},
               "pickupName" = ${pickupName},
               "status" = ${'CHECKOUT_PENDING'},
@@ -684,7 +702,7 @@ export async function POST(req: Request) {
             "status", "createdAt", "updatedAt"
           ) VALUES (
             ${id}, ${card.id}, ${card.unitId}, ${unitName}, ${card.name}, ${String(card.issuer || '')}, ${card.last4},
-            ${userId}, ${actor}, ${userEmail}, ${place}, ${purpose},
+            ${checkoutUserId}, ${checkoutUserName}, ${checkoutUserEmail}, ${place}, ${purpose},
             ${tsSql(reservedAtWall)}, ${tsSql(checkoutAtWall)}, ${tsSql(expectedReturnAtWall)}, ${pickupType}, ${pickupName},
             ${'CHECKOUT_PENDING'}, ${now}, ${now}
           )
@@ -803,6 +821,9 @@ export async function PATCH(req: Request) {
     if (existing.status === 'RETURNING') {
       return NextResponse.json({ error: '반납 대기중인 건은 수정할 수 없습니다.' }, { status: 400 });
     }
+    if (existing.status === 'CHECKED_OUT') {
+      return NextResponse.json({ error: '대여중인 건은 수정할 수 없습니다.' }, { status: 400 });
+    }
 
     const place = body.place !== undefined ? clipText(body.place) : existing.place;
     const purpose = body.purpose !== undefined ? clipText(body.purpose) : existing.purpose;
@@ -811,6 +832,32 @@ export async function PATCH(req: Request) {
       body.userConfirmedBy !== undefined
         ? clipText(body.userConfirmedBy, 300)
         : existing.userConfirmedBy;
+    let pickupType = String(existing.pickupType || '').toUpperCase() === 'PROXY' ? 'PROXY' : 'SELF';
+    let pickupName = String(existing.pickupName || '').trim();
+    if (body.pickupType !== undefined || body.pickupName !== undefined) {
+      const rawType = String(
+        body.pickupType !== undefined ? body.pickupType : existing.pickupType || ''
+      )
+        .trim()
+        .toUpperCase();
+      pickupType = rawType === 'PROXY' ? 'PROXY' : 'SELF';
+      pickupName =
+        pickupType === 'PROXY'
+          ? clipText(
+              body.pickupName !== undefined ? body.pickupName : existing.pickupName,
+              100
+            )
+          : clipText(
+              body.pickupName !== undefined ? body.pickupName : existing.userName,
+              100
+            );
+      if (pickupType === 'PROXY' && !pickupName) {
+        return NextResponse.json({ error: '대리 수령자를 선택해 주세요.' }, { status: 400 });
+      }
+      if (pickupType === 'SELF' && !pickupName) {
+        pickupName = clipText(existing.userName, 100);
+      }
+    }
     const reservedAt =
       body.reservedAt !== undefined
         ? wallFromInput(body.reservedAt)
@@ -847,6 +894,8 @@ export async function PATCH(req: Request) {
         "expectedReturnAt" = ${tsSql(expectedReturnAt)},
         "returnedAt" = ${tsSql(returnedAt)},
         "userConfirmedBy" = ${userConfirmedBy},
+        "pickupType" = ${pickupType},
+        "pickupName" = ${pickupName},
         "updatedAt" = ${now}
       WHERE "id" = ${id}
     `;

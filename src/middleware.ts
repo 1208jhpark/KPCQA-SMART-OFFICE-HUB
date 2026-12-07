@@ -3,6 +3,21 @@ import type { NextRequest } from 'next/server';
 
 export function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
+  const token = request.cookies.get('token')?.value;
+
+  // 구 QR/북마크(board) → 모바일 전용 공개 경로로 보냄 (로그인·허브 레이아웃 우회)
+  if (
+    pathname === '/asset/corp-card/dept/board' ||
+    pathname === '/asset/corp-card/dept/board/' ||
+    pathname === '/asset/corp-card/onsite' ||
+    pathname === '/asset/corp-card/onsite/'
+  ) {
+    if (!token) {
+      const url = request.nextUrl.clone();
+      url.pathname = '/m/corp-card';
+      return NextResponse.redirect(url);
+    }
+  }
 
   // 1. 로그인·API·정적 자원·공개 경로는 인증 검사 제외
   if (
@@ -10,8 +25,11 @@ export function middleware(request: NextRequest) {
     pathname.startsWith('/api') ||
     pathname.startsWith('/equipment/verify') ||
     pathname.startsWith('/m/verify') ||
+    pathname.startsWith('/m/corp-card') ||
+    pathname.startsWith('/m/parking') ||
     pathname.startsWith('/survey/public') ||
     pathname.startsWith('/audit/public') ||
+    pathname.startsWith('/asset/corp-card/onsite') ||
     pathname.includes('.') ||
     pathname.startsWith('/_next')
   ) {
@@ -23,10 +41,7 @@ export function middleware(request: NextRequest) {
     return NextResponse.redirect(new URL('/login', request.url));
   }
 
-  // 2. 쿠키에서 인증 토큰 확인
-  const token = request.cookies.get('token')?.value;
-
-  // 3. 미로그인 → Hub 로그인으로 보내고, 원래 경로를 next로 보존
+  // 2. 미로그인 → Hub 로그인으로 보내고, 원래 경로를 next로 보존
   if (!token) {
     const loginUrl = new URL('/login', request.url);
     const nextPath = `${pathname}${request.nextUrl.search || ''}`;

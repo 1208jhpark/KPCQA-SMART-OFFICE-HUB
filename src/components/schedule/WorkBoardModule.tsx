@@ -1372,6 +1372,7 @@ export default function WorkBoardModule() {
                 </p>
               ) : (
                 <div className="rounded-xl overflow-hidden border border-slate-200 bg-slate-200 flex-1 min-h-0 flex flex-col">
+                  {/* 대시보드와 동일: 요일 행은 shrink 고정 높이 */}
                   <div className="grid grid-cols-7 gap-px shrink-0">
                     {WEEKDAYS.map((w, i) => (
                       <div
@@ -1385,18 +1386,19 @@ export default function WorkBoardModule() {
                     ))}
                   </div>
 
-                  <div className="flex-1 min-h-0 flex flex-col overflow-y-auto">
+                  {/* 주 단위로 남은 높이 분배 — 스크롤바 없이 세로선 정렬 유지 */}
+                  <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
                     {weeks.map((week, wi) => (
                       <div
                         key={`week-${wi}`}
-                        className="border-t border-slate-200 grid grid-cols-7 gap-px bg-slate-100 flex-1 min-h-[88px]"
+                        className="border-t border-slate-200 grid grid-cols-7 gap-px bg-slate-100 flex-1 min-h-0"
                       >
                         {week.map((cell, col) => {
                           if (!cell) {
                             return (
                               <div
                                 key={`e-${wi}-${col}`}
-                                className="bg-slate-50/80 min-h-[88px] px-1 py-0.5"
+                                className="bg-slate-50/80 min-h-0 h-full px-1 py-0.5"
                               />
                             );
                           }
@@ -1420,7 +1422,7 @@ export default function WorkBoardModule() {
                                   setSelectedDate(cell.dateStr);
                                 }
                               }}
-                              className={`min-h-[88px] px-1 py-0.5 text-left cursor-pointer ${
+                              className={`min-h-0 h-full px-1 py-0.5 text-left cursor-pointer overflow-hidden ${
                                 isSelected
                                   ? 'bg-indigo-50/90'
                                   : isToday

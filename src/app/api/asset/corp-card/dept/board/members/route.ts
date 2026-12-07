@@ -20,7 +20,6 @@ export async function GET() {
     const auth = await authorizeApi(MENU_PATH);
     const myUnit = auth.user?.unit as { id?: string; unit_name?: string } | null | undefined;
     const myUnitId = String(myUnit?.id || auth.user?.unit_id || '').trim();
-    const viewerId = String(auth.user?.id || '').trim();
     if (!myUnitId) {
       return NextResponse.json({ members: [] });
     }
@@ -39,10 +38,10 @@ export async function GET() {
       orderBy: [{ name: 'asc' }],
     });
 
+    // 전체 부서원 반환 — 제외(기안자/카드수령자)는 UI 맥락에서 처리
     return NextResponse.json(
       {
         members: users
-          .filter((u) => u.id !== viewerId)
           .map((u) => ({
             id: u.id,
             name: String(u.name || '').trim(),

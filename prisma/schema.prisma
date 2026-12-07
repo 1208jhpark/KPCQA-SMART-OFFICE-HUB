@@ -92,6 +92,9 @@ model User {
   /// 법인카드 보드 — 개인 그룹웨어 사용신청서 바로가기 URL
   corp_card_groupware_url String @default("")
 
+  /// 주차권 부서 — 개인 그룹웨어 종일권 지급 신청서 바로가기 URL
+  parking_groupware_url String @default("")
+
   /// 제작물 검수 — 개인 그룹웨어 메일 바로가기 URL (미설정 시 부서 설정 폴백)
   prod_mail_shortcut_url     String @default("")
   /// 제작물 검수(사무문구) — 개인 그룹웨어 결재 기안 바로가기 URL
@@ -1320,4 +1323,59 @@ model CorpCardUsage {
   @@index([unitId])
   @@index([status])
   @@index([createdAt])
+}
+
+// -----------------------------------------------------------------
+// 🅿️ ASSET: 주차권 신청·발급
+// -----------------------------------------------------------------
+/// 주차권 — 수령 전 신청 후 마스터 발급 관리
+model ParkingPermitRequest {
+  id               String    @id @default(cuid())
+  postNumber       String    @unique
+  unitId           String
+  unitName         String    @default("")
+  deptHead         String    @default("")
+  applicantUserId  String?
+  applicantName    String    @default("")
+  applicantEmail   String    @default("")
+  vehicleNumber    String    @default("-")
+  vehicleType      String    @default("")
+  driverName       String    @default("")
+  /// 구분 (일일/월간 등)
+  category         String    @default("")
+  /// 수량
+  quantity         Int       @default(1)
+  /// 지급처
+  payee            String    @default("")
+  /// 용도
+  purpose          String    @default("")
+  /// 반출예정일 YYYY-MM-DD
+  useDate          String
+  /// 사용 종료일 YYYY-MM-DD (없으면 useDate와 동일)
+  useEndDate       String?
+  /// 실제 반출일자 YYYY-MM-DD
+  checkoutDate     String?
+  /// 반출자
+  checkoutByName   String    @default("")
+  note             String    @default("")
+  /// PENDING | ISSUED | REJECTED | CANCELLED
+  status           String    @default("PENDING")
+  permitCode       String    @default("")
+  issuedAt         DateTime?
+  issuedByName     String    @default("")
+  issuedByEmail    String    @default("")
+  rejectedAt       DateTime?
+  rejectedByName   String    @default("")
+  rejectReason     String    @default("")
+  /// 관리담당자 반출 확인
+  managerConfirmedBy String   @default("")
+  managerConfirmedAt DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@index([unitId])
+  @@index([status])
+  @@index([useDate])
+  @@index([createdAt])
+  @@index([applicantEmail])
 }

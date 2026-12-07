@@ -20,6 +20,7 @@ const HUB_MENU_PATHS = [
   '/asset/supplies/inventory',
   '/asset/supplies/dept',
   '/asset/businesscard/my-page',
+  '/asset/parking/dept',
   '/equipment/it/personal',
 ];
 
@@ -27,11 +28,12 @@ export async function GET() {
   try {
     const auth = await authorizeAnyMenuPaths(HUB_MENU_PATHS);
     const emailRaw = String(auth.user.email || '').trim();
+    const userId = String(auth.user.id || '').trim();
     if (!emailRaw) {
       return NextResponse.json({ message: '인증 정보가 누락되었습니다.' }, { status: 400 });
     }
 
-    const [supplyRows, bizRows] = await Promise.all([
+    const [supplyRows, bizRows, parkingPendingCount] = await Promise.all([
       prisma.supplyRequest.findMany({
         where: { user_email: { equals: emailRaw, mode: 'insensitive' } },
         select: { status: true, processedAt: true, updatedAt: true },
@@ -46,6 +48,15 @@ export async function GET() {
           proofFileName: true,
           proofMailReviewedAt: true,
           proofConfirmedAt: true,
+        },
+      }),
+      prisma.parkingPermitRequest.count({
+        where: {
+          status: 'PENDING',
+          OR: [
+            { applicantEmail: { equals: emailRaw, mode: 'insensitive' } },
+            ...(userId ? [{ applicantUserId: userId }] : []),
+          ],
         },
       }),
     ]);
@@ -81,6 +92,7 @@ export async function GET() {
           readyPickup: myBizReady,
           proofPending: myBizProofPending,
         },
+        parking: { myPending: parkingPendingCount },
       },
       { headers: { 'Cache-Control': 'no-store, max-age=0' } }
     );

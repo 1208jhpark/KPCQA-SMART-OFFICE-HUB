@@ -173,6 +173,8 @@ export function buildCorpCardHistoryExcelRows(
     returnConfirmLabel: (row: {
       userConfirmedBy?: string | null;
       returnType?: string | null;
+      userName?: string | null;
+      pickupName?: string | null;
     }) => string;
     dateTime: (value?: string | null) => string;
     amount: (value?: string | number | null) => string;

@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { checkMenuPermission } from '@/lib/permission-utils';
 import { resolveEntryHref } from '@/lib/resolve-entry-href';
 
-type HubDomainKey = 'supplies' | 'it' | 'businesscard' | 'corp-card' | 'other';
+type HubDomainKey = 'supplies' | 'it' | 'businesscard' | 'corp-card' | 'parking' | 'other';
 
 type L2Menu = {
   id: string;
@@ -27,6 +27,7 @@ function resolveDomainKey(path: string): HubDomainKey {
   if (p.includes('/equipment/it')) return 'it';
   if (p.includes('/asset/businesscard')) return 'businesscard';
   if (p.includes('/asset/corp-card')) return 'corp-card';
+  if (p.includes('/asset/parking')) return 'parking';
   return 'other';
 }
 
@@ -89,6 +90,12 @@ const DOMAIN_META: Record<
     userLink: '/asset/corp-card/dept/board',
     adminLink: '/asset/corp-card/master/monitoring',
   },
+  parking: {
+    titleEn: 'Parking Permit',
+    theme: 'slate',
+    userLink: '/asset/parking/dept',
+    adminLink: '/asset/parking/master/monitoring',
+  },
   other: {
     titleEn: 'Asset Service',
     theme: 'slate',
@@ -101,7 +108,8 @@ export default function AssetIntegratedDashboard() {
   const [stats, setStats] = useState({
     supplies: { myPending: 0, readyPickup: 0 },
     bizcard: { myPending: 0, readyPickup: 0, proofPending: 0 },
-    corpCard: { available: 0, reserved: 0 },
+    parking: { myPending: 0 },
+    corpCard: { available: 0 },
   });
   const [itActiveSurvey, setItActiveSurvey] = useState<any | null>(null);
   const [originUrl, setOriginUrl] = useState('');
@@ -192,26 +200,15 @@ export default function AssetIntegratedDashboard() {
           }
 
           let corpAvailable = 0;
-          let corpReserved = 0;
           if (corpBoardRes && corpBoardRes.ok) {
             try {
               const board = await corpBoardRes.json();
               const boardCards = Array.isArray(board?.cards) ? board.cards : [];
-              const boardItems = Array.isArray(board?.items) ? board.items : [];
               corpAvailable = boardCards.filter(
                 (c: { usageStatus?: string }) => c.usageStatus === 'AVAILABLE'
               ).length;
-              corpReserved = boardItems.filter(
-                (it: { status?: string }) => String(it.status || '') === 'RESERVED'
-              ).length;
-              if (corpReserved === 0) {
-                corpReserved = boardCards.filter(
-                  (c: { usageStatus?: string }) => c.usageStatus === 'RESERVED'
-                ).length;
-              }
             } catch {
               corpAvailable = 0;
-              corpReserved = 0;
             }
           }
 
@@ -225,7 +222,10 @@ export default function AssetIntegratedDashboard() {
               readyPickup: Number(hubMetrics?.bizcard?.readyPickup) || 0,
               proofPending: Number(hubMetrics?.bizcard?.proofPending) || 0,
             },
-            corpCard: { available: corpAvailable, reserved: corpReserved },
+            parking: {
+              myPending: Number(hubMetrics?.parking?.myPending) || 0,
+            },
+            corpCard: { available: corpAvailable },
           });
         }
       } catch (err) {
@@ -267,7 +267,9 @@ export default function AssetIntegratedDashboard() {
                 ? '신규 신청하기 →'
                 : key === 'corp-card'
                   ? '부서 법인카드 →'
-                  : '나의 신청 / 현황 →',
+                  : key === 'parking'
+                    ? '주차권 신청 →'
+                    : '나의 신청 / 현황 →',
         showAdminButton: canAccessAdminPath(
           meta.adminLink,
           currentUser,
@@ -309,7 +311,9 @@ export default function AssetIntegratedDashboard() {
                   ? stats.supplies.myPending
                   : card.key === 'businesscard'
                     ? stats.bizcard.myPending
-                    : undefined
+                    : card.key === 'parking'
+                      ? stats.parking.myPending
+                      : undefined
               }
               myPendingLabel="나의 신청대기"
               myPendingNote={
@@ -317,6 +321,7 @@ export default function AssetIntegratedDashboard() {
                   ? `[시안 검수요청 ${stats.bizcard.proofPending}건]`
                   : undefined
               }
+              showRightMetric={card.key !== 'parking'}
               rightCount={
                 card.key === 'supplies'
                   ? stats.supplies.readyPickup
@@ -341,18 +346,12 @@ export default function AssetIntegratedDashboard() {
                   <div className="w-full">
                     <p className="text-[10px] font-medium text-sky-600 tracking-wide mb-1">
                       부서 잔여 카드
-                      <span className="text-slate-400 ml-1 normal-case tracking-normal">
-                        [예약 건]
-                      </span>
                     </p>
                     <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
                       <span className="text-2xl font-medium tracking-tighter text-sky-600">
                         {stats.corpCard.available}
                       </span>
                       <span className="text-[10px] font-medium text-sky-600/70">건</span>
-                      <span className="text-[11px] font-medium text-slate-400 normal-case tracking-normal">
-                        [당일 예약 {stats.corpCard.reserved}건]
-                      </span>
                     </div>
                   </div>
                 ) : card.key === 'it' ? (
@@ -423,6 +422,7 @@ type HubCardProps = {
   myPendingCount?: number;
   myPendingLabel?: string;
   myPendingNote?: string;
+  showRightMetric?: boolean;
   rightCount?: number;
   rightLabel?: string;
   userLink: string;
@@ -442,6 +442,7 @@ const HubCard = ({
   myPendingCount,
   myPendingLabel = '나의 신청대기',
   myPendingNote,
+  showRightMetric = true,
   rightCount,
   rightLabel = '전사 신청대기',
   userLink,
@@ -519,7 +520,7 @@ const HubCard = ({
         {customContent ? (
           customContent
         ) : (
-          <div className="grid grid-cols-2 gap-3">
+          <div className={showRightMetric ? 'grid grid-cols-2 gap-3' : 'grid grid-cols-1 gap-3'}>
             <div>
               <p
                 className={`text-[10px] font-medium uppercase tracking-widest mb-0.5 ${c.warnColor}`}
@@ -536,17 +537,19 @@ const HubCard = ({
                 ) : null}
               </div>
             </div>
-            <div className="pl-3 border-l border-slate-100">
-              <p className="text-[10px] font-medium uppercase tracking-widest mb-0.5 text-slate-500">
-                {rightLabel}
-              </p>
-              <div className="flex items-baseline gap-0.5">
-                <span className="text-2xl font-medium tracking-tighter text-slate-800">
-                  {rightCount || 0}
-                </span>
-                <span className="text-[10px] font-medium text-slate-500">건</span>
+            {showRightMetric ? (
+              <div className="pl-3 border-l border-slate-100">
+                <p className="text-[10px] font-medium uppercase tracking-widest mb-0.5 text-slate-500">
+                  {rightLabel}
+                </p>
+                <div className="flex items-baseline gap-0.5">
+                  <span className="text-2xl font-medium tracking-tighter text-slate-800">
+                    {rightCount || 0}
+                  </span>
+                  <span className="text-[10px] font-medium text-slate-500">건</span>
+                </div>
               </div>
-            </div>
+            ) : null}
           </div>
         )}
       </div>

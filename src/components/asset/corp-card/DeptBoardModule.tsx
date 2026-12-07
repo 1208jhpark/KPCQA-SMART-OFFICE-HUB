@@ -50,19 +50,29 @@ function excelUserLabel(row: {
   pickupType?: string | null;
   status?: string | null;
 }) {
-  const { name, tag } = applicantParts(row);
+  const { name, tag, tagLine2 } = applicantParts(row);
+  if (tagLine2) return `${name}(${tag} ${tagLine2})`;
   return tag ? `${name}(${tag})` : name;
 }
 
 function excelReturnConfirmLabel(row: {
   userConfirmedBy?: string | null;
   returnType?: string | null;
+  userName?: string | null;
+  pickupName?: string | null;
 }) {
   const name = String(row.userConfirmedBy || '').trim();
   if (!name) return '-';
   const kind = String(row.returnType || '').toUpperCase();
-  const tag = kind === 'PROXY' ? '대리반납' : kind === 'SELF' ? '수령인반납' : '';
-  return tag ? `${name}(${tag})` : name;
+  if (kind === 'PROXY') {
+    const onBehalf =
+      String(row.pickupName || '').trim() || String(row.userName || '').trim();
+    return onBehalf
+      ? `${name}(수령자(${onBehalf})의 대리반납)`
+      : `${name}(대리반납)`;
+  }
+  if (kind === 'SELF') return `${name}(수령인반납)`;
+  return name;
 }
 
 const SETTINGS_PATH = '/api/asset/corp-card/dept/board/settings';
@@ -177,7 +187,6 @@ type BoardItem = {
 };
 
 type ActionModal =
-  | { kind: 'RESERVE'; card: BoardCard }
   | { kind: 'CHECKOUT'; card: BoardCard }
   | { kind: 'RETURN'; card: BoardCard };
 
@@ -189,6 +198,9 @@ type EditDraft = {
   amount: string;
   returnedAt: string;
   userConfirmedBy: string;
+  pickupType: 'SELF' | 'PROXY';
+  pickupMemberId: string;
+  pickupName: string;
 };
 
 function nowDateTimeLocal() {
@@ -586,15 +598,65 @@ function pickupDesignationLabel(row: {
   return '본인수령';
 }
 
+/** 반출확인: 기안=수령이면 이름만, 다르면 대리수령(이름) */
+function checkoutConfirmPickupLabel(row: {
+  pickupType?: string;
+  pickupName?: string;
+  userName?: string;
+}) {
+  const applicant = String(row.userName || '').trim();
+  const pickup = String(row.pickupName || '').trim() || applicant;
+  if (!pickup) return '-';
+  if (pickup === applicant) return pickup;
+  return `대리수령(${pickup})`;
+}
+
 function returnDesignationLabel(row: {
   returnType?: string;
   userConfirmedBy?: string;
+  userId?: string | null;
+  userName?: string | null;
+  pickupType?: string | null;
+  pickupName?: string | null;
 }) {
   if (String(row.returnType || '').toUpperCase() === 'PROXY') {
     const name = String(row.userConfirmedBy || '').trim();
-    return name ? `부서원 지정(${name})` : '부서원 지정';
+    return name ? `대리반납(${name})` : '대리반납';
   }
-  return '수령자';
+  const recipient = cardRecipientOf(row).name;
+  return recipient ? `카드수령자(${recipient})` : '카드수령자';
+}
+
+/** 실물 카드수령자(본인=기안자, 대리=pickupName) — 부서원 지정 목록에서 제외용 */
+function cardRecipientOf(row?: {
+  userId?: string | null;
+  userName?: string | null;
+  pickupType?: string | null;
+  pickupName?: string | null;
+} | null) {
+  if (!row) return { id: '', name: '' };
+  const pickupName = String(row.pickupName || '').trim();
+  const isProxy = String(row.pickupType || '').toUpperCase() === 'PROXY';
+  if (isProxy) {
+    return { id: '', name: pickupName };
+  }
+  return {
+    id: String(row.userId || '').trim(),
+    name: pickupName || String(row.userName || '').trim(),
+  };
+}
+
+function filterDeptMembers(
+  members: { id: string; name: string; email: string; unitName: string }[],
+  exclude: { id?: string; name?: string }
+) {
+  const excludeId = String(exclude.id || '').trim();
+  const excludeName = String(exclude.name || '').trim();
+  return members.filter((m) => {
+    if (excludeId && m.id === excludeId) return false;
+    if (excludeName && m.name === excludeName) return false;
+    return true;
+  });
 }
 
 function applicantParts(row: {
@@ -606,17 +668,22 @@ function applicantParts(row: {
   const applicant = String(row.userName || '').trim();
   const pickup = String(row.pickupName || '').trim();
   if (row.status === 'RESERVED') {
-    if (!applicant) return { name: '-', tag: '' };
-    return { name: applicant, tag: '예약자' };
+    if (!applicant) return { name: '-', tag: '', tagLine2: '' };
+    return { name: applicant, tag: '예약자', tagLine2: '' };
   }
   if (String(row.pickupType || '').toUpperCase() === 'PROXY') {
     const name = pickup || applicant;
-    if (!name) return { name: '-', tag: '' };
-    return { name, tag: '대리수령' };
+    if (!name) return { name: '-', tag: '', tagLine2: '' };
+    // 대리수령자 이름 + (기안자(이름)의 / 대리수령)
+    return {
+      name,
+      tag: applicant ? `기안자(${applicant})의` : '',
+      tagLine2: '대리수령',
+    };
   }
   const name = pickup || applicant;
-  if (!name) return { name: '-', tag: '' };
-  return { name, tag: '' };
+  if (!name) return { name: '-', tag: '', tagLine2: '' };
+  return { name, tag: '', tagLine2: '' };
 }
 
 function ApplicantName({
@@ -626,18 +693,30 @@ function ApplicantName({
   row: { userName?: string; pickupName?: string; pickupType?: string; status?: string };
   className?: string;
 }) {
-  const { name, tag } = applicantParts(row);
-  const title = tag ? `${name}(${tag})` : name;
+  const { name, tag, tagLine2 } = applicantParts(row);
+  const title = tagLine2
+    ? `${name}(${tag} ${tagLine2})`
+    : tag
+      ? `${name}(${tag})`
+      : name;
+  const isProxy = String(row.pickupType || '').toUpperCase() === 'PROXY';
   return (
     <span className={`block leading-tight ${className}`} title={title}>
       <span className="block truncate text-[11px] font-medium">{name}</span>
-      {tag ? (
+      {tag || tagLine2 ? (
         <span
           className={`block text-[10px] font-medium ${
-            tag === '예약자' ? 'text-red-700' : tag === '대리수령' ? 'text-blue-700' : 'text-slate-500'
+            tag === '예약자' ? 'text-red-700' : isProxy ? 'text-blue-700' : 'text-slate-500'
           }`}
         >
-          ({tag})
+          {tagLine2 ? (
+            <>
+              <span className="block truncate">({tag}</span>
+              <span className="block truncate">{tagLine2})</span>
+            </>
+          ) : (
+            <span className="block truncate">({tag})</span>
+          )}
         </span>
       ) : null}
     </span>
@@ -647,25 +726,49 @@ function ApplicantName({
 function ConfirmedByName({
   name,
   returnType,
+  onBehalfOf,
 }: {
   name?: string;
   returnType?: string;
+  /** 대리반납 시 대신 반납한 대상(수령자/신청자) */
+  onBehalfOf?: string;
 }) {
   const display = String(name || '').trim();
   if (!display) return <span>-</span>;
   const kind = String(returnType || '').toUpperCase();
-  const tag = kind === 'PROXY' ? '대리반납' : kind === 'SELF' ? '수령인반납' : '';
-  const title = tag ? `${display}(${tag})` : display;
+  const behalf = String(onBehalfOf || '').trim();
+  const isProxy = kind === 'PROXY';
+  const tagLine1 =
+    kind === 'PROXY'
+      ? behalf
+        ? `수령자(${behalf})의`
+        : ''
+      : kind === 'SELF'
+        ? '수령인반납'
+        : '';
+  const tagLine2 = kind === 'PROXY' ? '대리반납' : '';
+  const title = tagLine2
+    ? `${display}(${tagLine1} ${tagLine2})`
+    : tagLine1
+      ? `${display}(${tagLine1})`
+      : display;
   return (
     <span className="block leading-tight" title={title}>
       <span className="block truncate text-[11px] font-medium">{display}</span>
-      {tag ? (
+      {tagLine1 || tagLine2 ? (
         <span
           className={`block text-[10px] font-medium ${
-            tag === '대리반납' ? 'text-blue-700' : 'text-sky-700'
+            isProxy ? 'text-blue-700' : 'text-sky-700'
           }`}
         >
-          ({tag})
+          {tagLine2 ? (
+            <>
+              <span className="block truncate">({tagLine1 || '수령자의'}</span>
+              <span className="block truncate">{tagLine2})</span>
+            </>
+          ) : (
+            <span className="block truncate">({tagLine1})</span>
+          )}
         </span>
       ) : null}
     </span>
@@ -779,8 +882,12 @@ export function BoardPanel({
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [canEdit, setCanEdit] = useState(false);
+  const [myUserId, setMyUserId] = useState('');
+  const [myUserName, setMyUserName] = useState('');
   const [myUnitName, setMyUnitName] = useState('');
   const [isLv1, setIsLv1] = useState(false);
+  /** LV_1·TOTAL 스코프면 부서보드에 전 부서 내역이 섞여 보임 */
+  const [boardScopeTotal, setBoardScopeTotal] = useState(false);
   const [historyDeleteBusy, setHistoryDeleteBusy] = useState(false);
   const [cards, setCards] = useState<BoardCard[]>([]);
   const [items, setItems] = useState<BoardItem[]>([]);
@@ -803,6 +910,7 @@ export function BoardPanel({
   const [actionPlace, setActionPlace] = useState('');
   const [actionPurpose, setActionPurpose] = useState('');
   const [pickupMode, setPickupMode] = useState<'SELF' | 'PROXY'>('SELF');
+  const [applicantMemberId, setApplicantMemberId] = useState('');
   const [pickupMemberId, setPickupMemberId] = useState('');
   const [returnMode, setReturnMode] = useState<'SELF' | 'PROXY'>('SELF');
   const [returnMemberId, setReturnMemberId] = useState('');
@@ -1097,6 +1205,8 @@ export function BoardPanel({
       setCards(Array.isArray(data.cards) ? data.cards : []);
       setItems(Array.isArray(data.items) ? data.items : []);
       setCanEdit(Boolean(data.canEdit));
+      setMyUserId(String(data.userId || '').trim());
+      setMyUserName(String(data.userName || '').trim());
       {
         const fromApi = String(data.myUnitName || '').trim();
         const fromCards = Array.from(
@@ -1109,6 +1219,7 @@ export function BoardPanel({
         setMyUnitName(String(fromApi || fromCards[0] || ''));
       }
       if (typeof data.isLv1 === 'boolean') setIsLv1(Boolean(data.isLv1));
+      setBoardScopeTotal(String(data.boardScope || '').toUpperCase() === 'TOTAL');
       if (unitRes?.ok) {
         const rows = await unitRes.json();
         setOrgUnits(Array.isArray(rows) ? rows : []);
@@ -1281,7 +1392,16 @@ export function BoardPanel({
 
   const startEdit = (row: BoardItem) => {
     if (isMasterTable) return;
-    if (row.status === 'RETURNED' || row.status === 'RETURNING') return;
+    if (
+      row.status === 'RETURNED' ||
+      row.status === 'RETURNING' ||
+      row.status === 'CHECKED_OUT'
+    ) {
+      return;
+    }
+    const pickupType =
+      String(row.pickupType || '').toUpperCase() === 'PROXY' ? 'PROXY' : 'SELF';
+    const pickupName = String(row.pickupName || '').trim();
     setEditingId(row.id);
     setDraft({
       place: row.place || '',
@@ -1291,27 +1411,60 @@ export function BoardPanel({
       amount: formatAmount(row.amount),
       returnedAt: toDateTimeLocal(row.returnedAt),
       userConfirmedBy: row.userConfirmedBy || '',
+      pickupType,
+      pickupMemberId: '',
+      pickupName,
     });
+    void (async () => {
+      const list = await loadDeptMembers();
+      if (pickupType !== 'PROXY' || !pickupName) return;
+      const matched = list.find((m) => m.name === pickupName);
+      if (!matched) return;
+      setDraft((prev) =>
+        prev ? { ...prev, pickupMemberId: matched.id, pickupName: matched.name } : prev
+      );
+    })();
   };
 
   const handleSaveEdit = async (row: BoardItem) => {
     if (!draft) return;
-    if (row.status === 'RETURNED' || row.status === 'RETURNING') return;
+    if (
+      row.status === 'RETURNED' ||
+      row.status === 'RETURNING' ||
+      row.status === 'CHECKED_OUT'
+    ) {
+      return;
+    }
+    const pickupType = draft.pickupType === 'PROXY' ? 'PROXY' : 'SELF';
+    let pickupName =
+      pickupType === 'SELF'
+        ? String(row.userName || '').trim()
+        : String(
+            deptMembers.find((m) => m.id === draft.pickupMemberId)?.name ||
+              draft.pickupName ||
+              ''
+          ).trim();
+    if (pickupType === 'PROXY' && !pickupName) {
+      return alert('대리 수령자를 선택해 주세요.');
+    }
+    if (pickupType === 'SELF' && !pickupName) {
+      pickupName = String(row.userName || '').trim();
+    }
     setSaving(true);
     try {
       const patch: Record<string, unknown> = {};
       if (!isMasterTable) {
         patch.place = draft.place;
         patch.purpose = draft.purpose;
+        patch.pickupType = pickupType;
+        patch.pickupName = pickupName;
       }
       if (row.status === 'RESERVED' && !row.checkoutAt) {
         patch.reservedAt = draft.receiveAt || null;
       }
-      // 대여중은 반납예정일 고정 — 예약·반출대기중만 수정
-      if (row.status !== 'CHECKED_OUT') {
-        patch.expectedReturnAt = draft.expectedReturnAt || null;
-      }
-      // 반출신청·대여중 수령일자는 마스터 반출확인으로만 확정
+      // 반출대기중만 반납예정일 수정 (대여중은 수정 자체 불가)
+      patch.expectedReturnAt = draft.expectedReturnAt || null;
+      // 수령일자는 마스터 반출확인으로만 확정
       const ok = await patchRow(row.id, patch);
       if (ok) {
         setEditingId(null);
@@ -1346,18 +1499,6 @@ export function BoardPanel({
       setEditingId(null);
       setDraft(null);
     }
-  };
-
-  const handleReserve = (card: BoardCard) => {
-    if (card.status === 'SUSPENDED') return alert('정지된 카드입니다.');
-    if (card.usageStatus !== 'AVAILABLE') return alert('지금은 예약할 수 없는 카드입니다.');
-    if (!checkoutPlanAt) return alert('수령 예정 일시를 선택해 주세요.');
-    if (!returnPlanAt) return alert('반납 예정 일시를 선택해 주세요.');
-    setActionPlace('');
-    setActionPurpose('');
-    setActionAmount('');
-    setActionAt('');
-    setActionModal({ kind: 'RESERVE', card });
   };
 
   const applyReturnQuick = (daysRaw: string, hoursRaw: string, fromAt = actionAt) => {
@@ -1406,11 +1547,14 @@ export function BoardPanel({
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setDeptMembers([]);
-        return;
+        return [] as { id: string; name: string; email: string; unitName: string }[];
       }
-      setDeptMembers(Array.isArray(data.members) ? data.members : []);
+      const list = Array.isArray(data.members) ? data.members : [];
+      setDeptMembers(list);
+      return list as { id: string; name: string; email: string; unitName: string }[];
     } catch {
       setDeptMembers([]);
+      return [] as { id: string; name: string; email: string; unitName: string }[];
     } finally {
       setMembersLoading(false);
     }
@@ -1427,6 +1571,7 @@ export function BoardPanel({
     setActionPurpose(open?.purpose || '');
     setActionAmount('');
     setPickupMode('SELF');
+    setApplicantMemberId('');
     setPickupMemberId('');
     setCheckoutReserveNotice(null);
     setActionModal({ kind: 'CHECKOUT', card });
@@ -1476,21 +1621,29 @@ export function BoardPanel({
     void loadDeptMembers();
   };
 
+  // 대리수령자 지정: 기안자 ≠ 대리수령자 / 반납 부서원지정: 카드수령자 제외
+  const applicantSelectMembers = deptMembers;
+  const selectedApplicant =
+    applicantSelectMembers.find((m) => m.id === applicantMemberId) || null;
+  const pickupSelectMembers = filterDeptMembers(deptMembers, {
+    id: selectedApplicant?.id,
+    name: selectedApplicant?.name,
+  });
+  const returnOpenUsage =
+    actionModal?.kind === 'RETURN'
+      ? items.find(
+          (row) => row.id === actionModal.card.openUsageId && row.status === 'CHECKED_OUT'
+        ) ||
+        items.find((row) => row.cardId === actionModal.card.id && row.status === 'CHECKED_OUT') ||
+        null
+      : null;
+  const returnProxyMembers = filterDeptMembers(
+    deptMembers,
+    cardRecipientOf(returnOpenUsage)
+  );
+
   const submitModal = async () => {
     if (!actionModal) return;
-    if (actionModal.kind === 'RESERVE') {
-      if (isReturnNotAfter(checkoutPlanAt, returnPlanAt)) return;
-      const ok = await postAction({
-        action: 'RESERVE',
-        cardId: actionModal.card.id,
-        reservedAt: checkoutPlanAt,
-        expectedReturnAt: returnPlanAt,
-        place: actionPlace.trim(),
-        purpose: actionPurpose.trim(),
-      });
-      if (ok) setActionModal(null);
-      return;
-    }
     if (actionModal.kind === 'RETURN') {
       void submitReturn();
     }
@@ -1507,10 +1660,19 @@ export function BoardPanel({
     if (isReturnNotAfter(actionAt, actionReturnAt)) return;
     const pickupType = pickupMode;
     let pickupName: string | undefined;
+    let applicantUserId: string | undefined;
+    let applicantName: string | undefined;
     if (pickupType === 'PROXY') {
-      const member = deptMembers.find((m) => m.id === pickupMemberId);
-      if (!member?.name) return alert('대리 수령자를 선택해 주세요.');
-      pickupName = member.name;
+      const applicant = applicantSelectMembers.find((m) => m.id === applicantMemberId);
+      const pickup = pickupSelectMembers.find((m) => m.id === pickupMemberId);
+      if (!applicant?.name) return alert('기안자를 선택해 주세요.');
+      if (!pickup?.name) return alert('대리 수령자를 선택해 주세요.');
+      if (applicant.id === pickup.id) {
+        return alert('기안자와 대리 수령자는 다른 사람으로 선택해 주세요.');
+      }
+      applicantUserId = applicant.id;
+      applicantName = applicant.name;
+      pickupName = pickup.name;
     }
     const ok = await postAction({
       action: 'CHECKOUT',
@@ -1522,6 +1684,8 @@ export function BoardPanel({
       purpose,
       pickupType,
       ...(pickupName ? { pickupName } : {}),
+      ...(applicantUserId ? { applicantUserId } : {}),
+      ...(applicantName ? { applicantName } : {}),
     });
     if (ok) setActionModal(null);
   };
@@ -1537,7 +1701,7 @@ export function BoardPanel({
     const returnType = returnMode;
     let returnName: string | undefined;
     if (returnType === 'PROXY') {
-      const member = deptMembers.find((m) => m.id === returnMemberId);
+      const member = returnProxyMembers.find((m) => m.id === returnMemberId);
       if (!member?.name) return alert('대리 반납자를 선택해 주세요.');
       returnName = member.name;
     }
@@ -1559,15 +1723,13 @@ export function BoardPanel({
     Boolean(actionReturnAt) &&
     actionPlace.trim().length > 0 &&
     actionPurpose.trim().length > 0;
-  const reserveTimeInvalid = isReturnNotAfter(checkoutPlanAt, returnPlanAt);
   const checkoutTimeInvalid = isReturnNotAfter(actionAt, actionReturnAt);
   const checkoutSubmitDisabled = Boolean(
     actionModal?.kind === 'CHECKOUT' &&
       (!checkoutReady ||
         checkoutTimeInvalid ||
-        (pickupMode === 'PROXY' && !pickupMemberId))
+        (pickupMode === 'PROXY' && (!applicantMemberId || !pickupMemberId)))
   );
-  const reserveSubmitDisabled = Boolean(actionModal?.kind === 'RESERVE' && reserveTimeInvalid);
   const returnReady =
     Boolean(actionAt) &&
     Boolean(formatAmount(actionAmount)) &&
@@ -1577,10 +1739,8 @@ export function BoardPanel({
     actionModal?.kind === 'RETURN' &&
       (!returnReady || (returnMode === 'PROXY' && !returnMemberId))
   );
-  const actionSubmitDisabled = checkoutSubmitDisabled || reserveSubmitDisabled || returnSubmitDisabled;
-  const showTimeOrderWarning =
-    (actionModal?.kind === 'RESERVE' && reserveTimeInvalid) ||
-    (actionModal?.kind === 'CHECKOUT' && checkoutTimeInvalid);
+  const actionSubmitDisabled = checkoutSubmitDisabled || returnSubmitDisabled;
+  const showTimeOrderWarning = actionModal?.kind === 'CHECKOUT' && checkoutTimeInvalid;
 
   if (loading) return <LoadingState />;
 
@@ -1630,7 +1790,7 @@ export function BoardPanel({
               <label className="text-sm font-medium text-slate-900 inline-flex items-center mb-1">
                 반납 예정 일시
                 <FieldHint text={RETURN_PLAN_HINT} />
-                {reserveTimeInvalid ? (
+                {isReturnNotAfter(checkoutPlanAt, returnPlanAt) ? (
                   <span className="ml-1.5 text-[11px] font-medium text-rose-600 whitespace-nowrap">
                     {TIME_ORDER_WARNING}
                   </span>
@@ -1656,8 +1816,8 @@ export function BoardPanel({
             </div>
           </div>
           <p className="text-[10px] font-medium text-slate-400 mt-2">
-            시간을 바꾸면 아래 카드의 예약신청가능·예약중 상태가 바로 맞춰집니다. 카드를 클릭하면
-            예약·대여 현황을 볼 수 있습니다.
+            시간을 바꾸면 아래 카드의 신청가능·이용중 상태가 바로 맞춰집니다. 카드를 클릭하면
+            대여 현황을 볼 수 있습니다.
           </p>
         </div>
         <div>
@@ -1676,7 +1836,6 @@ export function BoardPanel({
                   card.usageStatus === 'CHECKED_OUT' ||
                   card.usageStatus === 'CHECKOUT_PENDING' ||
                   card.usageStatus === 'RETURNING';
-                const canReserve = card.usageStatus === 'AVAILABLE';
                 const canCheckout = !occupied;
                 const canReturn = card.usageStatus === 'CHECKED_OUT';
                 const statusText = usageLabel(card);
@@ -1716,18 +1875,7 @@ export function BoardPanel({
                     >
                       {statusText}
                     </span>
-                    <div className="grid grid-cols-3 gap-1 mt-3">
-                      <button
-                        type="button"
-                        disabled={saving || !canReserve}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleReserve(card);
-                        }}
-                        className={cardActionClass(canReserve && !saving)}
-                      >
-                        예약
-                      </button>
+                    <div className="grid grid-cols-2 gap-1 mt-3">
                       <button
                         type="button"
                         disabled={saving || !canCheckout}
@@ -1785,9 +1933,11 @@ export function BoardPanel({
                 ? '법인카드 사용관리 대장'
                 : isMonitoring
                   ? '전사 진행 중 내역'
-                  : myUnitName
-                    ? `${myUnitName} 부서법인카드 이용 진행 내역`
-                    : '부서법인카드 이용 진행 내역'}
+                  : isBoard && boardScopeTotal
+                    ? '전사 부서법인카드 이용 진행 내역'
+                    : myUnitName
+                      ? `${myUnitName} 부서법인카드 이용 진행 내역`
+                      : '부서법인카드 이용 진행 내역'}
             </h2>
             <span className="text-[11px] font-medium bg-white/15 text-white px-2 py-0.5 rounded-md">
               {filteredItems.length}건
@@ -2054,7 +2204,13 @@ export function BoardPanel({
                   const canCancelReserve = isMasterTable
                     ? row.status === 'CHECKOUT_PENDING'
                     : row.status === 'RESERVED' || row.status === 'CHECKOUT_PENDING';
-                  const canEditRow = row.status !== 'RETURNED' && row.status !== 'RETURNING';
+                  // 대여중(CHECKED_OUT)·반납대기·반납완료는 수정 버튼 없음
+                  const canEditRow =
+                    row.status !== 'RETURNED' &&
+                    row.status !== 'RETURNING' &&
+                    row.status !== 'CHECKED_OUT';
+                  const canEditPickup = canEditRow;
+                  const canReturnRow = !isMasterTable && row.status === 'CHECKED_OUT';
                   const canConfirmManagerStatus =
                     isMonitoring && row.status === 'RETURNING' && !row.managerConfirmedBy;
                   const canConfirmCheckoutStatus =
@@ -2093,7 +2249,7 @@ export function BoardPanel({
                         {rowNo}
                       </td>
                       <td className="px-2 border-r border-slate-200">
-                        {isMasterTable ? (
+                        {isMasterTable || (isBoard && boardScopeTotal) ? (
                           <span
                             className="block leading-tight"
                             title={`${row.last4}${row.unitName ? ` · ${row.unitName}` : ''}`}
@@ -2108,7 +2264,88 @@ export function BoardPanel({
                         )}
                       </td>
                       <td className="px-2">
-                        <ApplicantName row={row} />
+                        {isEditing && !isMasterTable && draft && canEditPickup ? (
+                          <div className="space-y-1.5 text-left py-1">
+                            <p className="text-[10px] font-medium text-slate-500 truncate">
+                              기안 {String(row.userName || '').trim() || '-'}
+                            </p>
+                            <div className="flex flex-col gap-1">
+                              <label className="inline-flex items-center gap-1 cursor-pointer select-none">
+                                <input
+                                  type="radio"
+                                  name={`editPickup-${row.id}`}
+                                  checked={draft.pickupType === 'SELF'}
+                                  onChange={() =>
+                                    setDraft({
+                                      ...draft,
+                                      pickupType: 'SELF',
+                                      pickupMemberId: '',
+                                      pickupName: String(row.userName || '').trim(),
+                                    })
+                                  }
+                                  className="h-3 w-3 accent-sky-600"
+                                />
+                                <span className="text-[10px] font-medium text-slate-700">
+                                  기안자 본인
+                                </span>
+                              </label>
+                              <label className="inline-flex items-center gap-1 cursor-pointer select-none">
+                                <input
+                                  type="radio"
+                                  name={`editPickup-${row.id}`}
+                                  checked={draft.pickupType === 'PROXY'}
+                                  onChange={() => {
+                                    setDraft({ ...draft, pickupType: 'PROXY' });
+                                    if (deptMembers.length === 0 && !membersLoading) {
+                                      void loadDeptMembers();
+                                    }
+                                  }}
+                                  className="h-3 w-3 accent-sky-600"
+                                />
+                                <span className="text-[10px] font-medium text-slate-700">
+                                  대리수령
+                                </span>
+                              </label>
+                            </div>
+                            {draft.pickupType === 'PROXY' ? (
+                              <select
+                                value={
+                                  draft.pickupMemberId ||
+                                  deptMembers.find((m) => m.name === draft.pickupName)?.id ||
+                                  ''
+                                }
+                                onChange={(e) => {
+                                  const id = e.target.value;
+                                  const name =
+                                    deptMembers.find((m) => m.id === id)?.name || '';
+                                  setDraft({
+                                    ...draft,
+                                    pickupMemberId: id,
+                                    pickupName: name,
+                                  });
+                                }}
+                                disabled={membersLoading}
+                                className="w-full h-7 bg-white border border-slate-200 rounded-md px-1 text-[10px] font-medium text-slate-900 outline-none focus:border-sky-500 disabled:bg-slate-50"
+                              >
+                                <option value="">
+                                  {membersLoading
+                                    ? '불러오는 중…'
+                                    : '대리 수령자 선택'}
+                                </option>
+                                {filterDeptMembers(deptMembers, {
+                                  id: row.userId,
+                                  name: row.userName,
+                                }).map((m) => (
+                                  <option key={m.id} value={m.id}>
+                                    {m.name}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : null}
+                          </div>
+                        ) : (
+                          <ApplicantName row={row} />
+                        )}
                       </td>
                       <td className="px-1">
                         {isEditing && !isMasterTable ? (
@@ -2233,7 +2470,11 @@ export function BoardPanel({
                             {isEditing ? (
                               <span>-</span>
                             ) : (
-                              <ConfirmedByName name={row.userConfirmedBy} returnType={row.returnType} />
+                              <ConfirmedByName
+                                name={row.userConfirmedBy}
+                                returnType={row.returnType}
+                                onBehalfOf={row.pickupName || row.userName}
+                              />
                             )}
                           </td>
                           {isMasterTable ? (
@@ -2346,14 +2587,42 @@ export function BoardPanel({
                                 </>
                               ) : (
                                 <>
-                                  <button
-                                    type="button"
-                                    disabled={saving || !canEditRow}
-                                    onClick={() => startEdit(row)}
-                                    className={canEditRow ? ACTION_BTN : DISABLED_BTN}
-                                  >
-                                    수정
-                                  </button>
+                                  {canEditRow ? (
+                                    <button
+                                      type="button"
+                                      disabled={saving}
+                                      onClick={() => startEdit(row)}
+                                      className={ACTION_BTN}
+                                    >
+                                      수정
+                                    </button>
+                                  ) : null}
+                                  {canReturnRow ? (
+                                    <button
+                                      type="button"
+                                      disabled={saving}
+                                      onClick={() => {
+                                        const card =
+                                          cards.find((c) => c.id === row.cardId) ||
+                                          ({
+                                            id: row.cardId,
+                                            name: row.cardName,
+                                            issuer: '',
+                                            last4: row.last4,
+                                            unitId: row.unitId || '',
+                                            unitName: row.unitName || '',
+                                            status: 'ACTIVE',
+                                            usageStatus: 'CHECKED_OUT',
+                                            holderName: '',
+                                            openUsageId: row.id,
+                                          } satisfies BoardCard);
+                                        openReturn(card);
+                                      }}
+                                      className="text-[11px] font-medium px-2 py-1 rounded-md border whitespace-nowrap border-yellow-300 bg-yellow-200 text-yellow-950 hover:bg-yellow-100 disabled:opacity-60"
+                                    >
+                                      반납
+                                    </button>
+                                  ) : null}
                                   {canCancelReserve ? (
                                     <button
                                       type="button"
@@ -2426,19 +2695,19 @@ export function BoardPanel({
               </p>
               <dl className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 space-y-2">
                 <div className="flex items-start gap-2">
-                  <dt className="w-[72px] shrink-0 text-[11px] font-medium text-slate-500">
-                    수령신청자
+                  <dt className="w-[78px] shrink-0 text-[11px] font-medium text-slate-500">
+                    기안자
                   </dt>
                   <dd className="text-sm font-medium text-slate-900">
                     {String(checkoutConfirmRow.userName || '').trim() || '-'}
                   </dd>
                 </div>
                 <div className="flex items-start gap-2">
-                  <dt className="w-[72px] shrink-0 text-[11px] font-medium text-slate-500">
-                    수령자지정
+                  <dt className="w-[78px] shrink-0 text-[11px] font-medium text-slate-500">
+                    카드수령자
                   </dt>
                   <dd className="text-sm font-medium text-slate-900">
-                    {pickupDesignationLabel(checkoutConfirmRow)}
+                    {checkoutConfirmPickupLabel(checkoutConfirmRow)}
                   </dd>
                 </div>
               </dl>
@@ -2483,16 +2752,16 @@ export function BoardPanel({
               </p>
               <dl className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 space-y-2">
                 <div className="flex items-start gap-2">
-                  <dt className="w-[72px] shrink-0 text-[11px] font-medium text-slate-500">
-                    수령자
+                  <dt className="w-[78px] shrink-0 text-[11px] font-medium text-slate-500">
+                    카드수령자
                   </dt>
                   <dd className="text-sm font-medium text-slate-900">
                     {pickupDesignationLabel(returnConfirmRow)}
                   </dd>
                 </div>
                 <div className="flex items-start gap-2">
-                  <dt className="w-[72px] shrink-0 text-[11px] font-medium text-slate-500">
-                    반납자
+                  <dt className="w-[78px] shrink-0 text-[11px] font-medium text-slate-500">
+                    카드반납자
                   </dt>
                   <dd className="text-sm font-medium text-slate-900">
                     {returnDesignationLabel(returnConfirmRow)}
@@ -2600,7 +2869,7 @@ export function BoardPanel({
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
           <div className="bg-white w-full max-w-md rounded-lg border border-slate-200 shadow-xl overflow-hidden">
             <div className="px-5 py-3 bg-sky-600 text-white text-sm font-medium">
-              예약·대여 현황 · {scheduleCard.name}
+              대여 현황 · {scheduleCard.name}
             </div>
             <div className="p-5 space-y-3">
               <p className="text-[11px] font-medium text-slate-500">
@@ -2608,7 +2877,7 @@ export function BoardPanel({
               </p>
               {items.filter((row) => row.cardId === scheduleCard.id).length === 0 ? (
                 <p className="text-xs font-medium text-slate-400 py-6 text-center">
-                  현재 예약·대여 중인 내역이 없습니다.
+                  현재 대여 중인 내역이 없습니다.
                 </p>
               ) : (
                 <ul className="space-y-2">
@@ -2650,21 +2919,9 @@ export function BoardPanel({
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
           <div className="bg-white w-full max-w-lg rounded-lg border border-slate-200 shadow-xl overflow-hidden">
             <div className="px-5 py-3 bg-sky-600 text-white text-sm font-medium">
-              {actionModal.kind === 'RESERVE'
-                ? '예약'
-                : actionModal.kind === 'CHECKOUT'
-                  ? '수령'
-                  : '반납'}{' '}
-              · {actionModal.card.name}
+              {actionModal.kind === 'CHECKOUT' ? '수령' : '반납'} · {actionModal.card.name}
             </div>
             <div className="p-5 space-y-3">
-              {actionModal.kind === 'RESERVE' ? (
-                <div className="bg-amber-50 border border-amber-700 rounded-lg px-3 py-2.5">
-                  <p className="text-[11px] font-medium text-amber-900 leading-relaxed">
-                    💡 본 예약은 부서원 간 중복 방지를 위한 사전 일정 확보용입니다. (부서 내만 일정 공유)
-                  </p>
-                </div>
-              ) : null}
               {actionModal.kind === 'CHECKOUT' ? (
                 <div className="bg-amber-50 border border-amber-700 rounded-lg px-3 py-2">
                   <GroupwareShortcut
@@ -2677,42 +2934,7 @@ export function BoardPanel({
               <p className="text-[11px] font-medium text-slate-500">
                 카드번호 {actionModal.card.last4}
               </p>
-              {actionModal.kind === 'RESERVE' ? (
-                <>
-                  <p className="text-xs font-medium text-slate-600">
-                    수령 예정{' '}
-                    <span className="text-red-700 font-medium">
-                      {checkoutPlanAt.replace('T', ' ')}
-                    </span>
-                    {' ~ '}
-                    반납 예정{' '}
-                    <span className="text-red-700 font-medium">
-                      {returnPlanAt.replace('T', ' ')}
-                    </span>
-                  </p>
-                  <div>
-                    <label className="text-sm font-medium text-slate-900 block mb-1">사용처</label>
-                    <input
-                      type="text"
-                      value={actionPlace}
-                      onChange={(e) => setActionPlace(e.target.value)}
-                      placeholder="사용처를 입력하세요"
-                      className="w-full h-10 bg-white border border-slate-200 rounded-lg px-3 text-sm font-medium text-slate-900 outline-none focus:border-sky-500 placeholder:text-slate-400"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-sm font-medium text-slate-900 block mb-1">사용목적</label>
-                    <input
-                      type="text"
-                      value={actionPurpose}
-                      onChange={(e) => setActionPurpose(e.target.value)}
-                      placeholder="사용목적을 입력하세요"
-                      className="w-full h-10 bg-white border border-slate-200 rounded-lg px-3 text-sm font-medium text-slate-900 outline-none focus:border-sky-500 placeholder:text-slate-400"
-                    />
-                  </div>
-                </>
-              ) : (
-                <>
+              <>
                   <div>
                     <label className="text-sm font-medium text-slate-900 block mb-1">
                       {actionModal.kind === 'CHECKOUT' ? (
@@ -2813,7 +3035,7 @@ export function BoardPanel({
                     <div>
                       <label className="text-sm font-medium text-slate-900 flex items-baseline gap-2 mb-1">
                         <span>
-                          수령자 정보<span className="ml-0.5 text-rose-500">*</span>
+                          실물카드 수령자 정보<span className="ml-0.5 text-rose-500">*</span>
                         </span>
                         <span className="text-[11px] font-medium text-slate-400">
                           지정된 수령자만 카드 수령 가능
@@ -2828,6 +3050,7 @@ export function BoardPanel({
                             checked={pickupMode === 'SELF'}
                             onChange={() => {
                               setPickupMode('SELF');
+                              setApplicantMemberId('');
                               setPickupMemberId('');
                             }}
                             className="h-3.5 w-3.5 accent-sky-600"
@@ -2842,49 +3065,83 @@ export function BoardPanel({
                             checked={pickupMode === 'PROXY'}
                             onChange={() => {
                               setPickupMode('PROXY');
+                              setApplicantMemberId('');
+                              setPickupMemberId('');
                               if (deptMembers.length === 0 && !membersLoading) {
                                 void loadDeptMembers();
                               }
                             }}
                             className="h-3.5 w-3.5 accent-sky-600"
                           />
-                          <span className="text-sm font-medium text-slate-800">부서원 지정</span>
+                          <span className="text-sm font-medium text-slate-800">
+                            대리수령자 지정
+                          </span>
                         </label>
                       </div>
                       <div
                         className={`overflow-hidden transition-all duration-200 ease-out ${
                           pickupMode === 'PROXY'
-                            ? 'mt-2 max-h-24 opacity-100'
+                            ? 'mt-2 max-h-40 opacity-100'
                             : 'mt-0 max-h-0 opacity-0'
                         }`}
                       >
-                        <select
-                          value={pickupMemberId}
-                          onChange={(e) => setPickupMemberId(e.target.value)}
-                          disabled={membersLoading}
-                          className="w-full h-9 bg-white border border-slate-200 rounded-lg px-3 text-xs font-medium text-slate-900 outline-none focus:border-sky-500 disabled:bg-slate-50 disabled:text-slate-400"
-                        >
-                          <option value="">
-                            {membersLoading ? '부서원 불러오는 중…' : '대리 수령자를 선택하세요'}
-                          </option>
-                          {deptMembers.map((m) => (
-                            <option key={m.id} value={m.id}>
-                              {m.name}
-                            </option>
-                          ))}
-                        </select>
+                        <div className="space-y-2">
+                          <div className="flex items-center gap-2">
+                            <span className="w-[7.5rem] shrink-0 text-[11px] font-medium text-slate-600">
+                              기안자 선택
+                            </span>
+                            <select
+                              value={applicantMemberId}
+                              onChange={(e) => {
+                                const id = e.target.value;
+                                setApplicantMemberId(id);
+                                if (id && id === pickupMemberId) setPickupMemberId('');
+                              }}
+                              disabled={membersLoading}
+                              className="min-w-0 flex-1 h-9 bg-white border border-slate-200 rounded-lg px-3 text-xs font-medium text-slate-900 outline-none focus:border-sky-500 disabled:bg-slate-50 disabled:text-slate-400"
+                            >
+                              <option value="">
+                                {membersLoading ? '불러오는 중…' : '기안자 이름 선택'}
+                              </option>
+                              {applicantSelectMembers.map((m) => (
+                                <option key={m.id} value={m.id}>
+                                  {m.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span className="w-[7.5rem] shrink-0 text-[11px] font-medium text-slate-600">
+                              대리수령자 선택
+                            </span>
+                            <select
+                              value={pickupMemberId}
+                              onChange={(e) => setPickupMemberId(e.target.value)}
+                              disabled={membersLoading || !applicantMemberId}
+                              className="min-w-0 flex-1 h-9 bg-white border border-slate-200 rounded-lg px-3 text-xs font-medium text-slate-900 outline-none focus:border-sky-500 disabled:bg-slate-50 disabled:text-slate-400"
+                            >
+                              <option value="">
+                                {membersLoading
+                                  ? '불러오는 중…'
+                                  : !applicantMemberId
+                                    ? '기안자를 먼저 선택'
+                                    : '대리수령자 이름 선택'}
+                              </option>
+                              {pickupSelectMembers.map((m) => (
+                                <option key={m.id} value={m.id}>
+                                  {m.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
                       </div>
                     </div>
                   ) : null}
                   {actionModal.kind === 'RETURN' ? (
                     <div>
-                      <label className="text-sm font-medium text-slate-900 flex items-baseline gap-2 mb-1">
-                        <span>
-                          반납자 정보<span className="ml-0.5 text-rose-500">*</span>
-                        </span>
-                        <span className="text-[11px] font-medium text-slate-400">
-                          지정된 반납자만 카드 반납 가능
-                        </span>
+                      <label className="text-sm font-medium text-slate-900 block mb-1">
+                        실물카드 반납자 정보<span className="ml-0.5 text-rose-500">*</span>
                       </label>
                       <div className="flex items-center gap-6">
                         <label className="inline-flex items-center gap-2 cursor-pointer select-none">
@@ -2899,7 +3156,7 @@ export function BoardPanel({
                             }}
                             className="h-3.5 w-3.5 accent-sky-600"
                           />
-                          <span className="text-sm font-medium text-slate-800">수령자</span>
+                          <span className="text-sm font-medium text-slate-800">카드수령자</span>
                         </label>
                         <label className="inline-flex items-center gap-2 cursor-pointer select-none">
                           <input
@@ -2915,7 +3172,7 @@ export function BoardPanel({
                             }}
                             className="h-3.5 w-3.5 accent-sky-600"
                           />
-                          <span className="text-sm font-medium text-slate-800">부서원 지정</span>
+                          <span className="text-sm font-medium text-slate-800">대리반납자 지정</span>
                         </label>
                       </div>
                       <div
@@ -2934,7 +3191,7 @@ export function BoardPanel({
                           <option value="">
                             {membersLoading ? '부서원 불러오는 중…' : '대리 반납자를 선택하세요'}
                           </option>
-                          {deptMembers.map((m) => (
+                          {returnProxyMembers.map((m) => (
                             <option key={m.id} value={m.id}>
                               {m.name}
                             </option>
@@ -2944,7 +3201,6 @@ export function BoardPanel({
                     </div>
                   ) : null}
                 </>
-              )}
               {actionModal.kind === 'CHECKOUT' ? (
                 <p className="text-[11px] font-medium text-sky-600 text-right leading-relaxed">
                   ℹ️ <span className="text-slate-900">수령 신청 후</span> [수령 대기중 상태],
@@ -2997,7 +3253,7 @@ export function BoardPanel({
                         : 'bg-sky-600 text-white hover:bg-sky-700'
                     }`}
                   >
-                    {actionModal.kind === 'RESERVE' ? '예약 등록' : '반납 처리'}
+                    반납 처리
                   </button>
                 )}
               </div>
@@ -3052,7 +3308,7 @@ export default function DeptBoardModule() {
     <CorpCardScaffold
       titleEn="CORPORATE CARD · DEPT BOARD"
       title="부서 법인카드 보드"
-      description="부서 카드의 예약·대여 현황을 보고 신청합니다. 진행 중 내역만 카드 아래에서 확인하며, 반납 대기부터는 마스터 모니터링에서 관리합니다."
+      description="부서 카드의 대여 현황을 보고 수령·반납을 신청합니다. 진행 중 내역만 카드 아래에서 확인하며, 반납 대기부터는 마스터 모니터링에서 관리합니다."
       tabs={CORP_CARD_DEPT_TABS}
       tabPrefix="/asset/corp-card/dept"
       bannerLead="dept"

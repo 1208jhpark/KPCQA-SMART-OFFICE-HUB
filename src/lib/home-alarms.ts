@@ -406,6 +406,25 @@ export async function buildHomeAlarms(user: SessionUser): Promise<HomeAlarm[]> {
       }
     })(),
     (async () => {
+      // 주차권 모니터링 Edit Special — 발급(반출) 대기
+      if (!special('/asset/parking/master/monitoring')) return;
+      try {
+        const pending = await prisma.parkingPermitRequest.findMany({
+          where: { status: 'PENDING' },
+          select: { updatedAt: true, createdAt: true },
+        });
+        pushAlarm(alarms, {
+          id: 'parking-checkout-pending',
+          label: '[주차권] 반출 신청',
+          count: pending.length,
+          href: '/asset/parking/master/monitoring',
+          at: maxAt(...pending.map((r) => r.updatedAt || r.createdAt)),
+        });
+      } catch {
+        /* ParkingPermitRequest 미적용 환경 */
+      }
+    })(),
+    (async () => {
       if (!special('/production/custom/dept-master/order') || scopeIds.size === 0) return;
       const names = units
         .filter((u) => scopeIds.has(u.id))

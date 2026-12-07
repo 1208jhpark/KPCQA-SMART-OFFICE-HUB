@@ -35,6 +35,8 @@ type Props = {
   showPermissionChips?: boolean;
   /** summary API path — 미지정 시 현재 pathname */
   menuPath?: string;
+  /** 배너 우측 액션 (QR 출력 등) */
+  bannerActions?: React.ReactNode;
 };
 
 const BANNER: Record<
@@ -68,6 +70,7 @@ export default function CorpCardScaffold({
   bannerTone = 'slate',
   showPermissionChips = false,
   menuPath,
+  bannerActions,
 }: Props) {
   const pathname = usePathname() || '';
   const tabs = useInterfaceStepTabs(tabDefs, tabPrefix);
@@ -151,28 +154,35 @@ export default function CorpCardScaffold({
           />
         ) : null}
         <div className="relative z-10">
-          <h3
-            className={`text-[10px] font-medium uppercase tracking-widest ${banner.label} mb-2.5`}
-          >
-            {titleEn}
-          </h3>
-          <h1 className="text-2xl tracking-tight leading-none">
-            {lead === 'dept' ? (
-              <>
-                <span className={`${banner.label} font-normal`}>
-                  {deptName || '소속 부서'}
-                </span>
-                <span className="text-white/30 font-normal mx-2.5">|</span>
-              </>
-            ) : lead === 'user' && userName ? (
-              <>
-                <span className={`${banner.label} font-normal`}>{userName} 님</span>
-                <span className="text-white/30 font-normal mx-2.5">|</span>
-              </>
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0 flex-1">
+              <h3
+                className={`text-[10px] font-medium uppercase tracking-widest ${banner.label} mb-2.5`}
+              >
+                {titleEn}
+              </h3>
+              <h1 className="text-2xl tracking-tight leading-none">
+                {lead === 'dept' ? (
+                  <>
+                    <span className={`${banner.label} font-normal`}>
+                      {deptName || '소속 부서'}
+                    </span>
+                    <span className="text-white/30 font-normal mx-2.5">|</span>
+                  </>
+                ) : lead === 'user' && userName ? (
+                  <>
+                    <span className={`${banner.label} font-normal`}>{userName} 님</span>
+                    <span className="text-white/30 font-normal mx-2.5">|</span>
+                  </>
+                ) : null}
+                <span className="text-white font-medium">{title}</span>
+              </h1>
+              <p className={`${banner.desc} text-xs mt-3 leading-relaxed`}>{description}</p>
+            </div>
+            {bannerActions ? (
+              <div className="shrink-0 flex items-center gap-2 pt-1">{bannerActions}</div>
             ) : null}
-            <span className="text-white font-medium">{title}</span>
-          </h1>
-          <p className={`${banner.desc} text-xs mt-3 leading-relaxed`}>{description}</p>
+          </div>
           {showChips ? (
             <div className="flex flex-wrap items-center gap-2 mt-4 pt-3 border-t border-white/15">
               <div

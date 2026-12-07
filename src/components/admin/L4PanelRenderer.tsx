@@ -37,6 +37,11 @@ const CorpCardMasterMonitoringModule = dynamic(() => import('../asset/corp-card/
 const CorpCardMasterHistoryModule = dynamic(() => import('../asset/corp-card/MasterHistoryModule').then(m => m.default || m), { loading: ModuleLoader, ssr: false });
 const CorpCardMasterRegistryModule = dynamic(() => import('../asset/corp-card/MasterRegistryModule').then(m => m.default || m), { loading: ModuleLoader, ssr: false });
 
+// --- [주차권] ---
+const ParkingDeptModule = dynamic(() => import('../asset/parking/ParkingDeptModule').then(m => m.default || m), { loading: ModuleLoader, ssr: false });
+const ParkingMasterMonitoringModule = dynamic(() => import('../asset/parking/ParkingMasterMonitoringModule').then(m => m.default || m), { loading: ModuleLoader, ssr: false });
+const ParkingMasterHistoryModule = dynamic(() => import('../asset/parking/ParkingMasterHistoryModule').then(m => m.default || m), { loading: ModuleLoader, ssr: false });
+
 // --- [부서 맞춤 제작물] ---
 const ProductionApplyForm = dynamic(() => import('../production/ProductionApplyForm').then(m => m.default || m), { loading: ModuleLoader, ssr: false });
 const ProductionApplyHistory = dynamic(() => import('../production/ProductionApplyHistory').then(m => m.default || m), { loading: ModuleLoader, ssr: false });
@@ -104,6 +109,11 @@ export const ModuleRegistry: Record<string, React.ComponentType<any>> = {
   '/asset/corp-card/master/monitoring': CorpCardMasterMonitoringModule,
   '/asset/corp-card/master/history': CorpCardMasterHistoryModule,
   '/asset/corp-card/master/registry': CorpCardMasterRegistryModule,
+
+  // [주차권]
+  '/asset/parking/dept': ParkingDeptModule,
+  '/asset/parking/master/monitoring': ParkingMasterMonitoringModule,
+  '/asset/parking/master/history': ParkingMasterHistoryModule,
      
 // [부서 맞춤 제작물]
 '/production/custom/my-orders/request': ProductionApplyForm,

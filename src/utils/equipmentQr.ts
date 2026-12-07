@@ -53,6 +53,16 @@ export async function generateEquipmentQrDataUrls(
   );
 }
 
+/** 법인카드 현장수령(QR) URL — /m/verify 와 같은 로그인·허브 없는 모바일 전용 */
+export function getCorpCardOnsiteUrl(): string {
+  return `${appOrigin()}/m/corp-card`;
+}
+
+/** 주차권 현장신청(QR) URL — 로그인·허브 없는 모바일 전용 */
+export function getParkingOnsiteUrl(): string {
+  return `${appOrigin()}/m/parking`;
+}
+
 /** IT 자산 모바일 검증 URL */
 export function getItAssetVerifyUrl(assetCode: string): string {
   return `${appOrigin()}/m/verify?id=${encodeURIComponent(assetCode)}`;
