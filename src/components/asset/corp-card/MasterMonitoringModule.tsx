@@ -17,12 +17,24 @@ export default function MasterMonitoringModule() {
 
   const printPayload = useMemo(() => onsiteUrl || '', [onsiteUrl]);
 
-  const handlePrint = () => {
+  const handlePrint = async () => {
     if (!printPayload) return;
-    const w = window.open('', '_blank', 'noopener,noreferrer,width=480,height=640');
-    if (!w) return;
-    const img = document.getElementById('corp-card-onsite-qr-img') as HTMLImageElement | null;
-    const src = img?.src || '';
+    // noopener 를 넣으면 Chrome 등에서 window.open 이 null 을 반환해 인쇄가 안 됨
+    const w = window.open('', '_blank', 'width=480,height=640');
+    if (!w) {
+      alert('팝업이 차단되었습니다. 이 사이트 팝업을 허용한 뒤 다시 인쇄해 주세요.');
+      return;
+    }
+    let src =
+      (document.getElementById('corp-card-onsite-qr-img') as HTMLImageElement | null)?.src || '';
+    if (!src) {
+      try {
+        const { generateQrDataUrl } = await import('@/utils/equipmentQr');
+        src = await generateQrDataUrl(printPayload, 280);
+      } catch {
+        src = '';
+      }
+    }
     w.document.write(`<!DOCTYPE html><html><head><title>법인카드 현장수령 QR</title>
 <style>
   body{font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;box-sizing:border-box;}
@@ -32,11 +44,17 @@ export default function MasterMonitoringModule() {
 </style></head><body>
   <h1>현장 부서카드 수령 신청</h1>
   <p>${printPayload.replace(/</g, '&lt;')}</p>
-  ${src ? `<img src="${src}" alt="QR" />` : '<p>QR 생성 중… 잠시 후 다시 인쇄해 주세요.</p>'}
+  ${src ? `<img src="${src}" alt="QR" />` : '<p>QR 생성에 실패했습니다. 잠시 후 다시 시도해 주세요.</p>'}
 </body></html>`);
     w.document.close();
     w.focus();
-    setTimeout(() => w.print(), 300);
+    setTimeout(() => {
+      try {
+        w.print();
+      } catch {
+        /* ignore */
+      }
+    }, 300);
   };
 
   return (
