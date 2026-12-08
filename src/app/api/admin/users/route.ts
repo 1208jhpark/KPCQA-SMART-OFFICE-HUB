@@ -5,6 +5,15 @@ import { authorizeAdminApi, authErrorToResponse } from '@/lib/server-auth-guard'
 import { generateTempPassword } from '@/utils/tempPassword';
 import { resolveCompanyEmail, COMPANY_EMAIL_SUFFIX } from '@/utils/companyEmail';
 import {
+  compactMatchKey,
+  matchUploadJobOption,
+  normalizeAdminUserUploadDuty,
+  normalizeAdminUserUploadGrade,
+  normalizeAdminUserUploadUnitName,
+  normalizeExcelCell,
+  normalizeUploadRole,
+} from '@/lib/admin-users-excel';
+import {
   DEFAULT_USER_DUTY_OPTIONS,
   DEFAULT_USER_GRADE_OPTIONS,
   compareUsersByDutyGrade,
@@ -313,72 +322,175 @@ type CreateUserInput = {
   status?: string;
 };
 
-async function createOneAdminUser(
+type UploadResolveOpts = {
+  unitsByName?: Map<string, string>;
+  duties?: UserJobOption[];
+  grades?: UserJobOption[];
+};
+
+type ResolvedUploadProfile = {
+  email: string;
+  name: string;
+  name_en: string;
+  employee_no: string;
+  extension: string;
+  unit_id: string | null;
+  /** 소속명을 적었지만 마스터에 없음 → 업데이트 시 소속 필드 유지 */
+  unitUnresolved: boolean;
+  duty: string;
+  duty_en: string;
+  /** 직책 값을 적었지만 옵션 미매칭 → 업데이트 시 직책 유지 */
+  dutyUnresolved: boolean;
+  grade: string;
+  grade_en: string;
+  gradeUnresolved: boolean;
+  role: string;
+  status: string;
+};
+
+function sameText(a: unknown, b: unknown) {
+  return String(a ?? '').trim() === String(b ?? '').trim();
+}
+
+function resolveUploadProfile(
   body: CreateUserInput,
-  opts?: {
-    unitsByName?: Map<string, string>;
-    duties?: UserJobOption[];
-    grades?: UserJobOption[];
-  }
-) {
-  const name = String(body.name ?? '').trim();
-  const name_en = String(body.name_en ?? '').trim();
-  const employee_no = String(body.employee_no ?? '').trim();
-  const extension = String(body.extension ?? '').trim();
-  const email = resolveCompanyEmail(body.email ?? body.emailLocal);
-
-  let unit_id = body.unit_id ? String(body.unit_id) : null;
-  if (!unit_id && body.unitName) {
-    const key = String(body.unitName).trim();
-    unit_id = opts?.unitsByName?.get(key) || null;
-    if (key && !unit_id) {
-      return { ok: false as const, status: 400, message: `조직을 찾을 수 없습니다: ${key}` };
-    }
-  }
-
-  let duty = String(body.duty ?? '').trim();
-  let duty_en = String(body.duty_en ?? '').trim();
-  let grade = String(body.grade ?? '').trim();
-  let grade_en = String(body.grade_en ?? '').trim();
-
-  if (duty && !duty_en && opts?.duties) {
-    duty_en = opts.duties.find((d) => d.label === duty)?.value || '';
-  }
-  if (grade && !grade_en && opts?.grades) {
-    grade_en = opts.grades.find((g) => g.label === grade)?.value || '';
-  }
-
-  const role = normalizeRolesInput(
-    Array.isArray(body.roles) ? body.roles : body.role || body.roles
-  )[0];
-
-  const statusRaw = String(body.status ?? 'Active').trim();
-  const status = statusRaw.toLowerCase() === 'suspended' ? 'Suspended' : 'Active';
+  opts?: UploadResolveOpts
+):
+  | { ok: true; profile: ResolvedUploadProfile }
+  | { ok: false; status: number; message: string; email?: string } {
+  const name = normalizeExcelCell(body.name);
+  const name_en = normalizeExcelCell(body.name_en);
+  const employee_no = normalizeExcelCell(body.employee_no);
+  const extension = normalizeExcelCell(body.extension);
+  const email = resolveCompanyEmail(
+    normalizeExcelCell(body.email) ||
+      normalizeExcelCell(body.emailLocal) ||
+      body.email ||
+      body.emailLocal
+  );
 
   if (!name || !email) {
     return {
-      ok: false as const,
+      ok: false,
       status: 400,
       message: `성명과 사내메일(${COMPANY_EMAIL_SUFFIX})은 필수입니다.`,
+      email: email || undefined,
     };
   }
 
-  const existing = await prisma.user.findFirst({
-    where: { email: { equals: email, mode: 'insensitive' } },
-  });
-  if (existing) {
-    return { ok: false as const, status: 409, message: '이미 등록된 이메일입니다.', email };
+  let unit_id: string | null = body.unit_id ? String(body.unit_id) : null;
+  let unitUnresolved = false;
+  if (!unit_id && body.unitName !== undefined && body.unitName !== null) {
+    const key = normalizeAdminUserUploadUnitName(String(body.unitName));
+    if (!key) {
+      unit_id = null;
+    } else {
+      unit_id =
+        opts?.unitsByName?.get(key) || opts?.unitsByName?.get(compactMatchKey(key)) || null;
+      if (!unit_id) unitUnresolved = true;
+    }
   }
 
+  // '직책 없음'/'직급 미지정'은 의도적 비움, 그 외 미매칭만 unresolved
+  const dutyRaw = normalizeAdminUserUploadDuty(String(body.duty ?? ''));
+  const dutyEnRaw = normalizeExcelCell(body.duty_en);
+  const gradeRaw = normalizeAdminUserUploadGrade(String(body.grade ?? ''));
+  const gradeEnRaw = normalizeExcelCell(body.grade_en);
+
+  let duty = '';
+  let duty_en = '';
+  let dutyUnresolved = false;
+  if (opts?.duties) {
+    const matched = matchUploadJobOption(dutyRaw, dutyEnRaw, opts.duties);
+    duty = matched.label;
+    duty_en = matched.value;
+    if ((dutyRaw || dutyEnRaw) && !matched.label) dutyUnresolved = true;
+  } else {
+    duty = dutyRaw;
+    duty_en = dutyEnRaw;
+  }
+
+  let grade = '';
+  let grade_en = '';
+  let gradeUnresolved = false;
+  if (opts?.grades) {
+    const matched = matchUploadJobOption(gradeRaw, gradeEnRaw, opts.grades);
+    grade = matched.label;
+    grade_en = matched.value;
+    if ((gradeRaw || gradeEnRaw) && !matched.label) gradeUnresolved = true;
+  } else {
+    grade = gradeRaw;
+    grade_en = gradeEnRaw;
+  }
+
+  const role = normalizeUploadRole(
+    String(
+      Array.isArray(body.roles)
+        ? body.roles[0]
+        : body.role || body.roles || 'LV_3'
+    )
+  );
+
+  const statusRaw = normalizeExcelCell(body.status) || 'Active';
+  const status = statusRaw.toLowerCase() === 'suspended' ? 'Suspended' : 'Active';
+
+  return {
+    ok: true,
+    profile: {
+      email,
+      name,
+      name_en,
+      employee_no,
+      extension,
+      unit_id,
+      unitUnresolved,
+      duty,
+      duty_en,
+      dutyUnresolved,
+      grade,
+      grade_en,
+      gradeUnresolved,
+      role,
+      status,
+    },
+  };
+}
+
+async function createOneAdminUser(body: CreateUserInput, opts?: UploadResolveOpts) {
+  const resolved = resolveUploadProfile(body, opts);
+  if (!resolved.ok) {
+    return {
+      ok: false as const,
+      status: resolved.status,
+      message: resolved.message,
+      email: resolved.email,
+    };
+  }
+  const p = resolved.profile;
+
+  const existing = await prisma.user.findFirst({
+    where: { email: { equals: p.email, mode: 'insensitive' } },
+  });
+  if (existing) {
+    return { ok: false as const, status: 409, message: '이미 등록된 이메일입니다.', email: p.email };
+  }
+
+  // 신규 시 미매칭 소속/직책/직급은 비움으로 등록
+  const unit_id = p.unitUnresolved ? null : p.unit_id;
+  const duty = p.dutyUnresolved ? '' : p.duty;
+  const duty_en = p.dutyUnresolved ? '' : p.duty_en;
+  const grade = p.gradeUnresolved ? '' : p.grade;
+  const grade_en = p.gradeUnresolved ? '' : p.grade_en;
+
   try {
-    await assertEmployeeNoAvailable(employee_no);
+    await assertEmployeeNoAvailable(p.employee_no);
   } catch (e: any) {
     if (e?.message === 'EMPLOYEE_NO_DUP') {
       return {
         ok: false as const,
         status: 409,
         message: `이미 사용 중인 사번입니다.${e.clashName ? ` (${e.clashName})` : ''}`,
-        email,
+        email: p.email,
       };
     }
     throw e;
@@ -390,24 +502,29 @@ async function createOneAdminUser(
       select: { id: true },
     });
     if (!unit) {
-      return { ok: false as const, status: 400, message: '선택한 조직을 찾을 수 없습니다.', email };
+      return {
+        ok: false as const,
+        status: 400,
+        message: '선택한 조직을 찾을 수 없습니다.',
+        email: p.email,
+      };
     }
   }
 
-  const tempPassword = employee_no || generateTempPassword(10);
+  const tempPassword = p.employee_no || generateTempPassword(10);
   const hashed = await bcrypt.hash(tempPassword, 10);
 
   try {
     const user = await prisma.user.create({
       data: {
-        email,
-        name,
-        name_en,
-        employee_no,
-        extension,
+        email: p.email,
+        name: p.name,
+        name_en: p.name_en,
+        employee_no: p.employee_no,
+        extension: p.extension,
         password: hashed,
-        roles: [role],
-        status,
+        roles: [p.role],
+        status: p.status,
         unit_id,
         duty,
         duty_en,
@@ -424,38 +541,125 @@ async function createOneAdminUser(
       ok: true as const,
       user,
       tempPassword,
-      email,
+      email: p.email,
     };
   } catch (e: any) {
-    // 동시 등록·레이스 시 unique 제약
     if (e?.code === 'P2002') {
       const targets = Array.isArray(e?.meta?.target) ? e.meta.target.map(String) : [];
       if (targets.some((t: string) => t.toLowerCase().includes('email'))) {
-        return { ok: false as const, status: 409, message: '이미 등록된 이메일입니다.', email };
+        return { ok: false as const, status: 409, message: '이미 등록된 이메일입니다.', email: p.email };
       }
       if (targets.some((t: string) => t.toLowerCase().includes('employee'))) {
-        return { ok: false as const, status: 409, message: '이미 사용 중인 사번입니다.', email };
+        return { ok: false as const, status: 409, message: '이미 사용 중인 사번입니다.', email: p.email };
       }
-      return { ok: false as const, status: 409, message: '이미 등록된 이메일입니다.', email };
+      return { ok: false as const, status: 409, message: '이미 등록된 이메일입니다.', email: p.email };
     }
     throw e;
   }
 }
 
-// [POST] 관리자 신규 인원 등록 / 엑셀 일괄 등록
+/** 이메일 매칭 후 변경된 필드만 업데이트 (비밀번호·임시PW 관련 제외) */
+async function updateOneAdminUserFromExcel(body: CreateUserInput, opts?: UploadResolveOpts) {
+  const resolved = resolveUploadProfile(body, opts);
+  if (!resolved.ok) {
+    return {
+      ok: false as const,
+      status: resolved.status,
+      message: resolved.message,
+      email: resolved.email,
+    };
+  }
+  const p = resolved.profile;
+
+  const existing = await prisma.user.findFirst({
+    where: { email: { equals: p.email, mode: 'insensitive' } },
+  });
+  if (!existing) {
+    return { ok: false as const, status: 404, message: '사용자를 찾을 수 없습니다.', email: p.email };
+  }
+
+  const data: Record<string, unknown> = {};
+  if (!sameText(p.name, existing.name)) data.name = p.name;
+  if (!sameText(p.name_en, existing.name_en)) data.name_en = p.name_en;
+  if (!sameText(p.extension, existing.extension)) data.extension = p.extension;
+  if (!sameText(p.status, existing.status)) data.status = p.status;
+
+  if (!sameText(p.employee_no, existing.employee_no)) {
+    try {
+      await assertEmployeeNoAvailable(p.employee_no, existing.id);
+    } catch (e: any) {
+      if (e?.message === 'EMPLOYEE_NO_DUP') {
+        return {
+          ok: false as const,
+          status: 409,
+          message: `이미 사용 중인 사번입니다.${e.clashName ? ` (${e.clashName})` : ''}`,
+          email: p.email,
+        };
+      }
+      throw e;
+    }
+    data.employee_no = p.employee_no;
+  }
+
+  if (!p.unitUnresolved) {
+    const prevUnit = existing.unit_id || null;
+    if ((p.unit_id || null) !== prevUnit) data.unit_id = p.unit_id;
+  }
+
+  if (!p.dutyUnresolved) {
+    if (!sameText(p.duty, existing.duty) || !sameText(p.duty_en, existing.duty_en)) {
+      data.duty = p.duty;
+      data.duty_en = p.duty_en;
+    }
+  }
+  if (!p.gradeUnresolved) {
+    if (!sameText(p.grade, existing.grade) || !sameText(p.grade_en, existing.grade_en)) {
+      data.grade = p.grade;
+      data.grade_en = p.grade_en;
+    }
+  }
+
+  const prevRole = normalizeRolesInput(existing.roles)[0] || 'LV_3';
+  if (p.role !== prevRole) data.roles = [p.role];
+
+  if (Object.keys(data).length === 0) {
+    return {
+      ok: true as const,
+      unchanged: true as const,
+      email: p.email,
+      name: existing.name,
+      changedFields: [] as string[],
+    };
+  }
+
+  const updated = await prisma.user.update({
+    where: { id: existing.id },
+    data,
+  });
+
+  return {
+    ok: true as const,
+    unchanged: false as const,
+    email: p.email,
+    name: updated.name,
+    changedFields: Object.keys(data),
+  };
+}
+
+// [POST] 관리자 신규 인원 등록 / 엑셀 일괄 등록·수정
 export async function POST(req: Request) {
   try {
     await authorizeAdminApi();
 
     const body = await req.json();
 
-    if (body?.action === 'bulkCreate') {
+    if (body?.action === 'bulkCreate' || body?.action === 'bulkUpsert') {
       const rows = Array.isArray(body.users) ? body.users : [];
       if (rows.length === 0) {
         return NextResponse.json({ message: '등록할 행이 없습니다.' }, { status: 400 });
       }
       if (rows.length > 200) {
-        return NextResponse.json({ message: '한 번에 200명까지 등록할 수 있습니다.' }, { status: 400 });
+        return NextResponse.json({ message: '한 번에 200명까지 처리할 수 있습니다.' }, { status: 400 });
       }
 
       const [units, jobOptions] = await Promise.all([
@@ -465,26 +669,36 @@ export async function POST(req: Request) {
         }),
         readJobOptions(),
       ]);
-      const unitsByName = new Map(
-        units
-          .map((u) => [String(u.unit_name || '').trim(), u.id] as const)
-          .filter(([name]) => !!name)
-      );
+      const unitsByName = new Map<string, string>();
+      for (const u of units) {
+        const name = String(u.unit_name || '').trim();
+        if (!name) continue;
+        unitsByName.set(name, u.id);
+        unitsByName.set(compactMatchKey(name), u.id);
+      }
+
+      const opts: UploadResolveOpts = {
+        unitsByName,
+        duties: jobOptions.duties,
+        grades: jobOptions.grades,
+      };
 
       const created: Array<{ email: string; name: string; tempPassword: string }> = [];
+      const updated: Array<{ email: string; name: string; changedFields: string[] }> = [];
+      const unchanged: Array<{ email: string; name: string }> = [];
       const failed: Array<{ row: number; email?: string; message: string }> = [];
-      const skippedDuplicate: Array<{ row: number; email: string; reason: string }> = [];
       const seenEmails = new Set<string>();
 
       for (let i = 0; i < rows.length; i += 1) {
         const row = rows[i] || {};
-        const emailKey = resolveCompanyEmail(row.email ?? row.emailLocal)?.toLowerCase() || '';
+        const emailKey =
+          resolveCompanyEmail(
+            normalizeExcelCell(row.email) ||
+              normalizeExcelCell(row.emailLocal) ||
+              row.email ||
+              row.emailLocal
+          )?.toLowerCase() || '';
         if (emailKey && seenEmails.has(emailKey)) {
-          skippedDuplicate.push({
-            row: i + 1,
-            email: emailKey,
-            reason: '엑셀 내 중복 이메일',
-          });
           failed.push({
             row: i + 1,
             email: emailKey,
@@ -492,20 +706,39 @@ export async function POST(req: Request) {
           });
           continue;
         }
+        if (emailKey) seenEmails.add(emailKey);
 
-        const result = await createOneAdminUser(row, {
-          unitsByName,
-          duties: jobOptions.duties,
-          grades: jobOptions.grades,
-        });
-        if (!result.ok) {
-          if (result.status === 409 && result.message.includes('이메일')) {
-            skippedDuplicate.push({
+        const existing = emailKey
+          ? await prisma.user.findFirst({
+              where: { email: { equals: emailKey, mode: 'insensitive' } },
+              select: { id: true },
+            })
+          : null;
+
+        if (existing) {
+          const result = await updateOneAdminUserFromExcel(row, opts);
+          if (!result.ok) {
+            failed.push({
               row: i + 1,
-              email: result.email || emailKey,
-              reason: '이미 등록된 이메일',
+              email: result.email,
+              message: result.message,
+            });
+            continue;
+          }
+          if (result.unchanged) {
+            unchanged.push({ email: result.email, name: result.name });
+          } else {
+            updated.push({
+              email: result.email,
+              name: result.name,
+              changedFields: result.changedFields,
             });
           }
+          continue;
+        }
+
+        const result = await createOneAdminUser(row, opts);
+        if (!result.ok) {
           failed.push({
             row: i + 1,
             email: result.email,
@@ -513,8 +746,6 @@ export async function POST(req: Request) {
           });
           continue;
         }
-        if (result.email) seenEmails.add(String(result.email).toLowerCase());
-        else if (emailKey) seenEmails.add(emailKey);
         created.push({
           email: result.email || result.user.email,
           name: result.user.name,
@@ -523,10 +754,11 @@ export async function POST(req: Request) {
       }
 
       return NextResponse.json({
-        message: `일괄 등록 완료 (성공 ${created.length} · 실패 ${failed.length} · 이메일중복제외 ${skippedDuplicate.length})`,
+        message: `일괄 처리 완료 (신규 ${created.length} · 수정 ${updated.length} · 변경없음 ${unchanged.length} · 실패 ${failed.length})`,
         created,
+        updated,
+        unchanged,
         failed,
-        skippedDuplicate,
       });
     }
 

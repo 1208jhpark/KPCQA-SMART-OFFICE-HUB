@@ -11,9 +11,10 @@ import {
 } from '@/lib/user-job-options';
 import {
   downloadAdminUserListExcel,
-  normalizeAdminUserUploadDuty,
-  normalizeAdminUserUploadGrade,
+  matchUploadJobOption,
   normalizeAdminUserUploadUnitName,
+  normalizeExcelCell,
+  normalizeUploadRole,
   writeAdminUserListExcelBuffer,
   writeAdminUserUploadTemplateBuffer,
 } from '@/lib/admin-users-excel';
@@ -54,6 +55,7 @@ export default function AdminUsersPage() {
   const [units, setUnits] = useState<any[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [activeFilter, setActiveFilter] = useState('ALL');
+  const [unitFilter, setUnitFilter] = useState(''); // ''=전체, '__UNASSIGNED__'=미지정, 그외 unit id
   const [selectedUser, setSelectedUser] = useState<any>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [createModalOpen, setCreateModalOpen] = useState(false);
@@ -445,6 +447,10 @@ export default function AdminUsersPage() {
     if (activeFilter === 'PW_RESET') return !!u.password_reset_requested;
     return true;
   }).filter((u: any) => {
+    if (!unitFilter) return true;
+    if (unitFilter === '__UNASSIGNED__') return isUnassigned(u);
+    return !isUnassigned(u) && String(u.unit_id) === unitFilter;
+  }).filter((u: any) => {
     const s = searchTerm.toLowerCase().trim();
     if (!s) return true;
     return (
@@ -485,7 +491,6 @@ export default function AdminUsersPage() {
           rolesLabel: roles.join(', '),
           status: u.status,
           mustResetPassword: !!u.must_reset_password,
-          passwordResetRequested: !!u.password_reset_requested,
         };
       });
       const buffer = await writeAdminUserListExcelBuffer(items);
@@ -499,7 +504,8 @@ export default function AdminUsersPage() {
   const cellStr = (row: Record<string, unknown>, ...keys: string[]) => {
     for (const k of keys) {
       const v = row[k];
-      if (v != null && String(v).trim() !== '') return String(v).trim();
+      const s = normalizeExcelCell(v);
+      if (s) return s;
     }
     return '';
   };
@@ -517,7 +523,10 @@ export default function AdminUsersPage() {
     const row1 = asText(aoa[1]);
     const grouped =
       row1.includes('성명(한글)') &&
-      (row0.includes('기본정보') || row0.includes('소속·권한') || row0.includes('NO'));
+      (row0.includes('기본정보') ||
+        row0.includes('소속·권한') ||
+        row0.includes('소속·직책') ||
+        row0.includes('NO'));
     const headerRow = grouped ? row1 : row0;
     const dataStart = grouped ? 2 : 1;
     const keys = headerRow.map((h, i) => h || `col${i}`);
@@ -539,9 +548,11 @@ export default function AdminUsersPage() {
       const buffer = await writeAdminUserUploadTemplateBuffer({
         unitNames: units.map((u: any) => String(u.unit_name || '').trim()).filter(Boolean),
         dutyLabels: (data.duties || []).map((d: any) => String(d.label || '').trim()).filter(Boolean),
+        dutyEnValues: (data.duties || []).map((d: any) => String(d.value || '').trim()).filter(Boolean),
         gradeLabels: (data.grades || []).map((g: any) => String(g.label || '').trim()).filter(Boolean),
+        gradeEnValues: (data.grades || []).map((g: any) => String(g.value || '').trim()).filter(Boolean),
       });
-      downloadAdminUserListExcel(buffer, `계정자_신규등록_양식_${getKSTDateString()}.xlsx`);
+      downloadAdminUserListExcel(buffer, `계정자_등록양식_${getKSTDateString()}.xlsx`);
     } catch (err) {
       console.error(err);
       alert('업로드 양식 생성에 실패했습니다.');
@@ -566,10 +577,13 @@ export default function AdminUsersPage() {
           '권한목록',
           '직책목록',
           '직급목록',
+          '직책영문목록',
+          '직급영문목록',
           '상태목록',
         ]);
         const preferred =
           wb.SheetNames.find((n) => n === '계정자등록') ||
+          wb.SheetNames.find((n) => n === '계정자목록') ||
           wb.SheetNames.find((n) => !skipSheets.has(n)) ||
           wb.SheetNames[0];
         const rows = accountSheetRows(wb.Sheets[preferred]);
@@ -587,32 +601,55 @@ export default function AdminUsersPage() {
           unitName: string;
           role: string;
           duty: string;
+          duty_en: string;
           grade: string;
+          grade_en: string;
           status: string;
         }> = [];
         let skippedInvalid = 0;
-        let skippedExistingEmail = 0;
         let skippedExcelDupEmail = 0;
+        let unmatchedJobHint = 0;
+        let existingHitCount = 0;
         const existingEmails = new Set(
           (data?.users || []).map((u: any) => String(u.email || '').trim().toLowerCase()).filter(Boolean)
         );
         const seenEmailLocals = new Set<string>();
+        const dutyOptions = data?.duties || [];
+        const gradeOptions = data?.grades || [];
 
         for (const row of rows) {
           const name = cellStr(row, '성명(한글)');
           const name_en = cellStr(row, '성명(영문)');
           const emailLocal = extractEmailLocalPart(
-            cellStr(row, '사내메일앞자리', '사내메일', '이메일')
+            cellStr(row, '이메일', '사내메일앞자리', '사내메일')
           );
           const employee_no = cellStr(row, '사번');
           const extension = cellStr(row, '내선번호');
           const unitName = normalizeAdminUserUploadUnitName(cellStr(row, '소속'));
-          const roleRaw = cellStr(row, '권한레벨', '권한');
-          const duty = normalizeAdminUserUploadDuty(cellStr(row, '직책', '직책(한글)'));
-          const grade = normalizeAdminUserUploadGrade(cellStr(row, '직급', '직급(한글)'));
-          const status = cellStr(row, '계정상태', '상태') || 'Active';
+          const role = normalizeUploadRole(cellStr(row, '권한', '권한레벨'));
+          const dutyRaw = cellStr(row, '직책(한글)', '직책');
+          const dutyEnRaw = cellStr(row, '직책(영문)');
+          const gradeRaw = cellStr(row, '직급(한글)', '직급');
+          const gradeEnRaw = cellStr(row, '직급(영문)');
+          const statusRaw = cellStr(row, '상태', '계정상태') || 'Active';
+          const status =
+            statusRaw.toLowerCase() === 'suspended' ? 'Suspended' : 'Active';
 
-          if (!name && !emailLocal && !employee_no && !extension && !unitName && !duty && !grade) {
+          // 안내용: API가 최종 매칭·미매칭 유지 처리
+          const dutyMatched = matchUploadJobOption(dutyRaw, dutyEnRaw, dutyOptions);
+          const gradeMatched = matchUploadJobOption(gradeRaw, gradeEnRaw, gradeOptions);
+          if ((dutyRaw || dutyEnRaw) && !dutyMatched.label) unmatchedJobHint += 1;
+          if ((gradeRaw || gradeEnRaw) && !gradeMatched.label) unmatchedJobHint += 1;
+
+          if (
+            !name &&
+            !emailLocal &&
+            !employee_no &&
+            !extension &&
+            !unitName &&
+            !dutyRaw &&
+            !gradeRaw
+          ) {
             continue;
           }
           // 양식 3행 예시 제외
@@ -629,13 +666,9 @@ export default function AdminUsersPage() {
           }
 
           const fullEmail = `${emailLocal}${COMPANY_EMAIL_SUFFIX}`.toLowerCase();
-          if (existingEmails.has(fullEmail)) {
-            skippedExistingEmail += 1;
-            continue;
-          }
+          if (existingEmails.has(fullEmail)) existingHitCount += 1;
 
           seenEmailLocals.add(emailLocal);
-          const role = ['LV_1', 'LV_2', 'LV_3'].includes(roleRaw) ? roleRaw : 'LV_3';
           payloadUsers.push({
             name,
             name_en,
@@ -644,27 +677,36 @@ export default function AdminUsersPage() {
             extension,
             unitName,
             role,
-            duty,
-            grade,
+            // 원본 전달 → API에서 매칭 (미매칭 시 신규=비움, 기존=유지)
+            duty: dutyRaw,
+            duty_en: dutyEnRaw,
+            grade: gradeRaw,
+            grade_en: gradeEnRaw,
             status,
           });
         }
 
-        const skippedEmailTotal = skippedExistingEmail + skippedExcelDupEmail;
         if (payloadUsers.length === 0) {
           alert(
-            skippedEmailTotal > 0 || skippedInvalid > 0
-              ? `등록 가능한 행이 없습니다.\n(이미등록 ${skippedExistingEmail} · 엑셀중복 ${skippedExcelDupEmail} · 형식오류 ${skippedInvalid})`
-              : '등록할 행이 없습니다. 4행부터 입력했는지 확인해 주세요.'
+            skippedExcelDupEmail > 0 || skippedInvalid > 0
+              ? `처리할 행이 없습니다.\n(엑셀중복 ${skippedExcelDupEmail} · 형식오류 ${skippedInvalid})`
+              : '처리할 행이 없습니다. 4행부터 입력했는지 확인해 주세요.'
           );
           return;
         }
 
         if (
           !confirm(
-            `엑셀 ${payloadUsers.length}명을 신규 등록할까요?${
-              skippedEmailTotal > 0 || skippedInvalid > 0
-                ? `\n(이미등록 제외 ${skippedExistingEmail} · 엑셀중복 제외 ${skippedExcelDupEmail} · 형식오류 ${skippedInvalid})`
+            `엑셀 ${payloadUsers.length}명을 처리할까요?\n(기존 이메일 → 변경필드만 수정 · 신규 → 등록)${
+              existingHitCount > 0 ||
+              skippedExcelDupEmail > 0 ||
+              skippedInvalid > 0 ||
+              unmatchedJobHint > 0
+                ? `\n(기존계정 ${existingHitCount} · 엑셀중복제외 ${skippedExcelDupEmail} · 형식오류 ${skippedInvalid}${
+                    unmatchedJobHint > 0
+                      ? ` · 직책/직급 미매칭(기존은 유지) ${unmatchedJobHint}`
+                      : ''
+                  })`
                 : ''
             }`
           )
@@ -675,20 +717,29 @@ export default function AdminUsersPage() {
         const res = await fetch('/api/admin/users', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'bulkCreate', users: payloadUsers }),
+          body: JSON.stringify({ action: 'bulkUpsert', users: payloadUsers }),
         });
         const body = await res.json().catch(() => ({}));
         if (!res.ok) {
-          alert(body.message || '엑셀 일괄 등록에 실패했습니다.');
+          alert(body.message || '엑셀 일괄 처리에 실패했습니다.');
           return;
         }
 
         await fetchData();
         const created = Array.isArray(body.created) ? body.created : [];
+        const updated = Array.isArray(body.updated) ? body.updated : [];
+        const unchanged = Array.isArray(body.unchanged) ? body.unchanged : [];
         const failed = Array.isArray(body.failed) ? body.failed : [];
         const tempLines = created
           .slice(0, 20)
           .map((c: any) => `${c.name} <${c.email}> → ${c.tempPassword}`)
+          .join('\n');
+        const updateLines = updated
+          .slice(0, 15)
+          .map(
+            (u: any) =>
+              `${u.name} <${u.email}> (${(u.changedFields || []).join(', ') || '변경'})`
+          )
           .join('\n');
         const failLines = failed
           .slice(0, 15)
@@ -696,11 +747,11 @@ export default function AdminUsersPage() {
           .join('\n');
 
         alert(
-          `계정자 엑셀 등록 완료\n성공 ${created.length}건 · 실패 ${failed.length}건${
-            skippedExistingEmail ? ` · 이미등록제외 ${skippedExistingEmail}건` : ''
-          }${skippedExcelDupEmail ? ` · 엑셀중복제외 ${skippedExcelDupEmail}건` : ''}${
-            skippedInvalid ? ` · 형식제외 ${skippedInvalid}건` : ''
-          }${created.length ? `\n\n[임시비밀번호]\n${tempLines}${created.length > 20 ? '\n…' : ''}` : ''}${
+          `계정자 엑셀 처리 완료\n신규 ${created.length} · 수정 ${updated.length} · 변경없음 ${unchanged.length} · 실패 ${failed.length}${
+            skippedExcelDupEmail ? ` · 엑셀중복제외 ${skippedExcelDupEmail}` : ''
+          }${skippedInvalid ? ` · 형식제외 ${skippedInvalid}` : ''}${
+            created.length ? `\n\n[임시비밀번호]\n${tempLines}${created.length > 20 ? '\n…' : ''}` : ''
+          }${updated.length ? `\n\n[수정]\n${updateLines}${updated.length > 15 ? '\n…' : ''}` : ''}${
             failed.length ? `\n\n[실패]\n${failLines}${failed.length > 15 ? '\n…' : ''}` : ''
           }`
         );
@@ -747,15 +798,16 @@ export default function AdminUsersPage() {
             onClick={() => void handleDownloadUploadTemplate()}
             className="px-4 py-2.5 bg-white text-emerald-700 border border-emerald-200 rounded-2xl text-xs font-medium shadow-sm hover:bg-emerald-50 transition-colors disabled:opacity-50"
           >
-            신규등록 양식 다운
+            등록양식 다운
           </button>
           <button
             type="button"
             disabled={excelBusy}
             onClick={() => uploadInputRef.current?.click()}
             className="px-4 py-2.5 bg-teal-600 text-white rounded-2xl text-xs font-medium shadow-sm hover:bg-teal-700 transition-colors disabled:opacity-50"
+            title="이메일 기준: 신규 등록 · 기존은 변경된 필드만 수정 (비밀번호 제외)"
           >
-            + 엑셀로 신규등록
+            + 엑셀 등록/수정
           </button>
           <input
             ref={uploadInputRef}
@@ -814,6 +866,29 @@ export default function AdminUsersPage() {
             <h4 className={`text-2xl font-medium mt-1 ${card.id === 'PW_RESET' && card.count > 0 ? 'text-amber-700' : 'text-slate-800'}`}>{card.count}명</h4>
           </div>
         ))}
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3 -mt-2 px-1">
+        <p className="text-xs text-slate-400 font-medium">
+          정렬: 직책 옵션 순서 → 직급 옵션 순서 → 성명 가나다
+          {unitFilter ? ` · 표시 ${filteredUsers.length}명` : ''}
+        </p>
+        <label className="flex items-center gap-2 text-xs font-medium text-slate-500">
+          <span className="shrink-0">소속</span>
+          <select
+            value={unitFilter}
+            onChange={(e) => setUnitFilter(e.target.value)}
+            className="min-w-[14rem] max-w-[22rem] rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 shadow-sm outline-none focus:border-indigo-300 focus:ring-2 focus:ring-indigo-500/15"
+          >
+            <option value="">전체 조직</option>
+            <option value="__UNASSIGNED__">조직 미지정</option>
+            {units.map((unit: any) => (
+              <option key={unit.id} value={unit.id}>
+                {unit.unit_name}
+              </option>
+            ))}
+          </select>
+        </label>
       </div>
 
       {/* 테이블 와이드 뷰포트 섹션 */}
