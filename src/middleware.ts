@@ -27,6 +27,7 @@ export function middleware(request: NextRequest) {
     pathname.startsWith('/m/verify') ||
     pathname.startsWith('/m/corp-card') ||
     pathname.startsWith('/m/parking') ||
+    pathname.startsWith('/m/supplies') ||
     pathname.startsWith('/survey/public') ||
     pathname.startsWith('/audit/public') ||
     pathname.startsWith('/asset/corp-card/onsite') ||

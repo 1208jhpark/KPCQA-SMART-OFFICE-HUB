@@ -1352,7 +1352,7 @@ function MasterRequestContent({ currentUser: propUser }: { currentUser?: any }) 
                         {req.qty}
                         <span className={`text-[11px] font-sans ml-0.5 ${isRejected ? '' : 'text-slate-500'}`}>{sUnit}</span>
                       </td>
-                      <td className={`px-2 text-left truncate ${isRejected ? '' : 'text-slate-700'}`} title={req.note}>{req.note ? `"${req.note}"` : '-'}</td>
+                      <td className={`px-2 text-left truncate ${isRejected ? '' : 'text-slate-700'}`} title={req.note}>{req.note || '-'}</td>
                       {activeFolder === 'COMPLETED' && (
                         <>
                           <td className="px-2 text-left border-l border-slate-200">

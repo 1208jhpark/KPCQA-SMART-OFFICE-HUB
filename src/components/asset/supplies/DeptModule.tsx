@@ -844,7 +844,7 @@ function DeptContent() {
                 </span>
                 <span className="flex flex-col items-end gap-0.5 text-right leading-tight tracking-normal">
                   <span className="text-[11px] font-medium text-blue-600">
-                    [우리부서 재고 현황]
+                    선반 상태 (수동·참고용)
                   </span>
                   <span className="text-[11px] font-semibold text-[#333333]">
                     최근 이용자는 상태를 체크해주세요!
@@ -1202,7 +1202,7 @@ function DeptContent() {
                           {sUnit && <span className={`text-[11px] font-medium ml-0.5 ${isRejected ? '' : 'text-slate-500'}`}>{sUnit}</span>}
                         </td>
                         <td className={`px-2 text-left font-normal truncate ${isRejected ? '' : 'text-[#333333]'}`} title={req.note || ''}>
-                          {req.note ? `"${req.note}"` : '-'}
+                          {req.note || '-'}
                         </td>
                         <td className="px-2 text-left min-w-0 border-l border-slate-200">
                           {!isPending ? (

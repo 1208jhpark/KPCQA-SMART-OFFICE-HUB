@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import CorpCardScaffold from '@/components/asset/corp-card/CorpCardScaffold';
 import ParkingPendingCategoryChart from '@/components/asset/parking/ParkingPendingCategoryChart';
+import WindowedPagination from '@/components/common/WindowedPagination';
 import { getKSTDateString, getKSTNowYearMonth, getKSTYearMonthParts } from '@/utils/dateUtils';
 import { writeParkingHistoryExcelBuffer } from '@/lib/parking-history-excel';
 import {
@@ -78,6 +79,8 @@ export default function ParkingMasterHistoryModule() {
   const [selectedUnit, setSelectedUnit] = useState('ALL');
   const [chartCategory, setChartCategory] = useState('');
   const [excelBusy, setExcelBusy] = useState(false);
+  const [currentPage, setCurrentPage] = useState(1);
+  const itemsPerPage = 10;
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -144,6 +147,20 @@ export default function ParkingMasterHistoryModule() {
       (row) => normalizeParkingCategory(row.category) === selected
     );
   }, [scopeFilteredItems, chartCategory]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredItems.length / itemsPerPage));
+  const paginatedItems = useMemo(
+    () => filteredItems.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage),
+    [filteredItems, currentPage]
+  );
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [selectedYear, selectedMonth, selectedUnit, chartCategory, items.length]);
+
+  useEffect(() => {
+    if (currentPage > totalPages) setCurrentPage(totalPages);
+  }, [currentPage, totalPages]);
 
   const handleExcelDownload = async () => {
     if (filteredItems.length === 0) return alert('내려받을 내역이 없습니다.');
@@ -331,7 +348,7 @@ export default function ParkingMasterHistoryModule() {
                 </tr>
               </thead>
               <tbody className="text-[11px]">
-                {filteredItems.map((item, index) => {
+                {paginatedItems.map((item, index) => {
                   const managerName = String(item.managerConfirmedBy || '').trim();
                   const checkoutBy =
                     item.checkoutByName || item.applicantName || '';
@@ -339,12 +356,14 @@ export default function ParkingMasterHistoryModule() {
                     checkoutBy,
                     item.applicantName
                   );
+                  const rowNo =
+                    filteredItems.length - ((currentPage - 1) * itemsPerPage + index);
                   return (
                     <tr
                       key={item.id}
                       className="border-b border-slate-100 hover:bg-slate-50/80"
                     >
-                      <td className={`${CELL} tabular-nums text-slate-500`}>{index + 1}</td>
+                      <td className={`${CELL} tabular-nums text-slate-500`}>{rowNo}</td>
                       <td className={`${CELL} tabular-nums text-slate-700`}>
                         {itemCheckoutYmd(item)}
                       </td>
@@ -389,6 +408,13 @@ export default function ParkingMasterHistoryModule() {
             </table>
           )}
         </div>
+        {!loading && filteredItems.length > 0 ? (
+          <WindowedPagination
+            currentPage={currentPage}
+            totalPages={totalPages}
+            onPageChange={setCurrentPage}
+          />
+        ) : null}
       </div>
     </CorpCardScaffold>
   );

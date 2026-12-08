@@ -3,7 +3,9 @@
      
 import React, { useState, useEffect, useMemo } from 'react';
 import LoadingState from '@/components/common/LoadingState';
+import LocalQrImage from '@/components/common/LocalQrImage';
 import { resolveInterfaceEditState } from '@/lib/permission-utils';
+import { getSuppliesOnsiteUrl } from '@/utils/equipmentQr';
 
 const MENU_PATH = '/asset/supplies/inventory';
      
@@ -18,6 +20,53 @@ export default function InventoryModule() {
   const [selectedItem, setSelectedItem] = useState<any>(null);
   const [reqForm, setReqForm] = useState<{ qty: number | ''; note: string }>({ qty: 1, note: '' });
   const [submitting, setSubmitting] = useState(false);
+  const [qrOpen, setQrOpen] = useState(false);
+  const [onsiteUrl, setOnsiteUrl] = useState('');
+
+  useEffect(() => {
+    setOnsiteUrl(getSuppliesOnsiteUrl());
+  }, []);
+
+  const printPayload = useMemo(() => onsiteUrl || '', [onsiteUrl]);
+
+  const handleQrPrint = async () => {
+    if (!printPayload) return;
+    const w = window.open('', '_blank', 'width=480,height=640');
+    if (!w) {
+      alert('팝업이 차단되었습니다. 이 사이트 팝업을 허용한 뒤 다시 인쇄해 주세요.');
+      return;
+    }
+    let src =
+      (document.getElementById('supplies-inventory-qr-img') as HTMLImageElement | null)?.src || '';
+    if (!src) {
+      try {
+        const { generateQrDataUrl } = await import('@/utils/equipmentQr');
+        src = await generateQrDataUrl(printPayload, 280);
+      } catch {
+        src = '';
+      }
+    }
+    w.document.write(`<!DOCTYPE html><html><head><title>소모품 지급요청 QR</title>
+<style>
+  body{font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;box-sizing:border-box;}
+  h1{font-size:16px;font-weight:600;margin:0 0 8px;}
+  p{font-size:12px;color:#475569;margin:0 0 16px;text-align:center;word-break:break-all;max-width:360px;}
+  img{width:280px;height:280px;}
+</style></head><body>
+  <h1>소모품 지급요청</h1>
+  <p>${printPayload.replace(/</g, '&lt;')}</p>
+  ${src ? `<img src="${src}" alt="QR" />` : '<p>QR 생성에 실패했습니다. 잠시 후 다시 시도해 주세요.</p>'}
+</body></html>`);
+    w.document.close();
+    w.focus();
+    setTimeout(() => {
+      try {
+        w.print();
+      } catch {
+        /* ignore */
+      }
+    }, 300);
+  };
 
   const editState = useMemo(
     () => resolveInterfaceEditState(currentUser, interfaceConfig),
@@ -175,16 +224,45 @@ export default function InventoryModule() {
       <div className="w-full bg-gradient-to-r from-blue-700 to-indigo-800 rounded-3xl text-white shadow-lg relative overflow-hidden px-6 md:px-8 py-6">
         <div className="absolute right-0 top-0 w-64 h-64 bg-sky-400/15 rounded-full blur-3xl -translate-y-1/3 translate-x-1/4 pointer-events-none" />
         <div className="absolute left-1/4 bottom-0 w-48 h-48 bg-indigo-900/20 rounded-full blur-3xl translate-y-1/2 pointer-events-none" />
-        <div className="relative z-10">
-          <h3 className="text-[10px] font-medium uppercase tracking-widest text-blue-200 mb-2.5">
-            GENERAL OFFICE SUPPLIES
-          </h3>
-          <h1 className="text-2xl tracking-tight leading-none">
-            <span className="text-white font-medium">소모품 조회 및 신청 대장</span>
-          </h1>
-          <p className="text-white/70 text-xs mt-3 leading-relaxed">
-            센터 단위로 소모품을 신청합니다.
-          </p>
+        <div className="relative z-10 flex items-start justify-between gap-4">
+          <div className="min-w-0 flex-1">
+            <h3 className="text-[10px] font-medium uppercase tracking-widest text-blue-200 mb-2.5">
+              GENERAL OFFICE SUPPLIES
+            </h3>
+            <h1 className="text-2xl tracking-tight leading-none">
+              <span className="text-white font-medium">소모품 조회 및 신청 대장</span>
+            </h1>
+            <p className="text-white/70 text-xs mt-3 leading-relaxed">
+              센터 단위로 소모품을 신청합니다.
+            </p>
+          </div>
+          <div className="shrink-0 flex items-center gap-2.5 self-center">
+            <p className="max-w-[6.75rem] text-right text-[9px] leading-snug text-blue-100/90 font-medium">
+              비품 보관 위치에
+              <br />
+              QR을 부착하여
+              <br />
+              바로 신청하세요!
+            </p>
+            <button
+              type="button"
+              onClick={() => setQrOpen(true)}
+              title="지급요청 QR — 클릭하면 크게 보기·인쇄"
+              aria-label="지급요청 QR 열기"
+              className="rounded-lg border border-white/40 bg-white p-1.5 shadow-sm hover:ring-2 hover:ring-white/50 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
+            >
+              {printPayload ? (
+                <LocalQrImage
+                  payload={printPayload}
+                  size={72}
+                  alt="소모품 지급요청 QR"
+                  className="block rounded-sm"
+                />
+              ) : (
+                <span className="block w-[72px] h-[72px] rounded-sm bg-slate-100 animate-pulse" />
+              )}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -374,6 +452,84 @@ export default function InventoryModule() {
           </div>
         );
       })()}
+
+      {qrOpen ? (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-900/50 p-4"
+          onClick={() => setQrOpen(false)}
+          role="presentation"
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl bg-white shadow-xl border border-slate-200 overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label="소모품 지급요청 QR"
+          >
+            <div className="px-5 py-4 border-b border-slate-100">
+              <h3 className="text-sm font-medium text-slate-800">지급요청 QR</h3>
+              <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
+                인쇄해 현장·창고 등 필요한 위치에 붙여 두면, 스캔만으로 로그인 없이 소모품 지급요청이 가능합니다.
+              </p>
+            </div>
+            <div className="px-5 py-6 flex flex-col items-center gap-3">
+              {printPayload ? (
+                <LocalQrImage
+                  payload={printPayload}
+                  size={220}
+                  alt="소모품 지급요청 QR"
+                  className="rounded-lg border border-slate-100"
+                />
+              ) : (
+                <div className="w-[220px] h-[220px] bg-slate-50 animate-pulse rounded-lg" />
+              )}
+              <SuppliesInventoryQrPrintBridge payload={printPayload} />
+              <p className="text-[10px] text-slate-400 text-center break-all px-2">{printPayload}</p>
+            </div>
+            <div className="px-5 py-3 bg-slate-50 border-t border-slate-100 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setQrOpen(false)}
+                className="px-3 py-1.5 rounded-lg text-xs text-slate-600 hover:bg-slate-200/60"
+              >
+                닫기
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleQrPrint()}
+                disabled={!printPayload}
+                className="px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-40"
+              >
+                인쇄
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
+  );
+}
+
+function SuppliesInventoryQrPrintBridge({ payload }: { payload: string }) {
+  const [src, setSrc] = useState('');
+  useEffect(() => {
+    let cancelled = false;
+    if (!payload) {
+      setSrc('');
+      return;
+    }
+    import('@/utils/equipmentQr').then(({ generateQrDataUrl }) =>
+      generateQrDataUrl(payload, 280).then((url) => {
+        if (!cancelled) setSrc(url);
+      })
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [payload]);
+  if (!src) return null;
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img id="supplies-inventory-qr-img" src={src} alt="" className="hidden" width={280} height={280} />
   );
 }

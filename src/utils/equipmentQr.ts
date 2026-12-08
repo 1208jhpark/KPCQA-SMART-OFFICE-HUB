@@ -63,6 +63,16 @@ export function getParkingOnsiteUrl(): string {
   return `${appOrigin()}/m/parking`;
 }
 
+/** 소모품 현장 지급요청(QR) URL — 로그인·허브 없는 모바일 전용 (/m/parking 과 동일 패턴) */
+export function getSuppliesOnsiteUrl(): string {
+  return `${appOrigin()}/m/supplies`;
+}
+
+/** @deprecated use getSuppliesOnsiteUrl */
+export function getSuppliesInventoryUrl(): string {
+  return getSuppliesOnsiteUrl();
+}
+
 /** IT 자산 모바일 검증 URL */
 export function getItAssetVerifyUrl(assetCode: string): string {
   return `${appOrigin()}/m/verify?id=${encodeURIComponent(assetCode)}`;
