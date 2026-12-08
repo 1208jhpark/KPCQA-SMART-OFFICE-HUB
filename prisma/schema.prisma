@@ -969,7 +969,8 @@ model BusinessCardRequest {
   mobile            String                  // 휴대전화 (예: 010-XXXX-XXXX)
   phone             String                  // 전화번호
   email             String                  // 이메일
-  
+  emailExtra        String?                 // 추가 이메일 (선택)
+
   // ── [2] 시스템 일괄 적용 고정값 ──
   zipCode           String                  // 우편번호
   addressKo         String                  // 주소
@@ -986,6 +987,7 @@ model BusinessCardRequest {
   phoneEn           String                  // 영문 전화
   faxEn             String                  // 영문 팩스
   emailEn           String                  // 영문 이메일
+  emailExtraEn      String?                 // 영문 추가 이메일 (국문 연동)
 
   // ── [4] 프로세스 제어 상태 플래그 ──
   userStatus        String                  @default("1차작성")

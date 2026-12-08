@@ -42,6 +42,7 @@ interface RequestItem {
   phone?: string | null;
   fax?: string | null;
   email?: string | null;
+  emailExtra?: string | null;
   userNameEn?: string | null;
   deptHeadEn?: string | null;
   deptNameEn?: string | null;
@@ -52,6 +53,7 @@ interface RequestItem {
   phoneEn?: string | null;
   faxEn?: string | null;
   emailEn?: string | null;
+  emailExtraEn?: string | null;
 }
 
 interface InspectSnapshot {
@@ -1215,6 +1217,8 @@ export default function BusinessCardArchivePanel() {
                   <p className="text-slate-900 font-mono">{detailTarget.phone || '-'}</p>
                   <label className="block text-[10px] text-slate-400 mt-1">이메일</label>
                   <p className="text-slate-900 font-mono">{detailTarget.email || '-'}</p>
+                  <label className="block text-[10px] text-slate-400 mt-1">추가 이메일</label>
+                  <p className="text-slate-900 font-mono">{detailTarget.emailExtra || '-'}</p>
                 </div>
                 <div className="mt-4 p-3 bg-white rounded-xl border border-slate-200 space-y-1.5">
                   <p className="text-[11px] font-medium text-slate-600 mb-1">
@@ -1254,6 +1258,8 @@ export default function BusinessCardArchivePanel() {
                   </p>
                   <label className="block text-[10px] text-slate-400 mt-1">영문 이메일</label>
                   <p className="text-indigo-900 font-mono">{detailTarget.emailEn || '-'}</p>
+                  <label className="block text-[10px] text-slate-400 mt-1">영문 추가 이메일</label>
+                  <p className="text-indigo-900 font-mono">{detailTarget.emailExtraEn || detailTarget.emailExtra || '-'}</p>
                 </div>
                 <div className="mt-4 p-3 bg-white rounded-xl border border-indigo-100">
                   <p className="text-[11px] font-medium text-slate-600 mb-1">

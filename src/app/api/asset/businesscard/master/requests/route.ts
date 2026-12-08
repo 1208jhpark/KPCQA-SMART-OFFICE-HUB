@@ -43,6 +43,8 @@ const FORM_FIELDS = [
   'addressEn',
   'email',
   'emailEn',
+  'emailExtra',
+  'emailExtraEn',
   'quantity',
 ] as const;
 
@@ -195,6 +197,8 @@ export async function POST(req: Request) {
         faxEn: stripBusinessCardEnPlus(String(body.faxEn || '').trim()),
         email: String(body.email || '').trim(),
         emailEn: String(body.emailEn || '').trim(),
+        emailExtra: String(body.emailExtra || '').trim() || null,
+        emailExtraEn: String(body.emailExtraEn || '').trim() || null,
         addressId: body.addressId || null,
         zipCode: String(body.zipCode || '').trim(),
         addressKo: String(body.addressKo || '').trim(),

@@ -101,6 +101,8 @@ const emptyForm = (addr?: any) => ({
   faxEn: addr?.faxEn || '',
   email: '',
   emailEn: '',
+  emailExtra: '',
+  emailExtraEn: '',
   addressId: addr?.id || '',
   zipCode: addr?.zipCode || '',
   addressKo: formatCompanyAddressKo(addr || {}),
@@ -341,6 +343,7 @@ export default function BusinessCardAdminApplyModal({
       const nextValue = field === 'mobile' ? formatKrPhoneInput(value) : value;
       const updated = { ...prev, [field]: nextValue } as typeof prev;
       if (field === 'email') updated.emailEn = nextValue;
+      if (field === 'emailExtra') updated.emailExtraEn = nextValue;
       if (field === 'mobile') updated.mobileEn = formatEnNumber('mobile', nextValue);
       if (field === 'phone') updated.phoneEn = formatEnNumber('phone', nextValue);
       return updated;
@@ -399,6 +402,8 @@ export default function BusinessCardAdminApplyModal({
           addressEn: form.addressEn,
           email: form.email,
           emailEn: form.emailEn,
+          emailExtra: form.emailExtra || '',
+          emailExtraEn: form.emailExtraEn || form.emailExtra || '',
           quantity: form.quantity,
           userEmail,
         }),
@@ -600,7 +605,7 @@ export default function BusinessCardAdminApplyModal({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-x-4 gap-y-3">
+            <div className="grid grid-cols-1 md:grid-cols-5 gap-x-3 gap-y-3">
               <div>
                 <label className="block text-[10px] font-black text-blue-600 mb-1">휴대전화 *</label>
                 <input type="text" required value={form.mobile} onChange={(e) => handleTextChange('mobile', e.target.value)} className={manualFieldCls} />
@@ -616,6 +621,10 @@ export default function BusinessCardAdminApplyModal({
               <div>
                 <label className="block text-[10px] font-black text-blue-600 mb-1">이메일 *</label>
                 <input type="email" required value={form.email} onChange={(e) => handleTextChange('email', e.target.value)} className={isManualTarget ? manualFieldCls : syncedFieldCls} />
+              </div>
+              <div>
+                <label className="block text-[10px] font-black text-slate-500 mb-1">추가 이메일</label>
+                <input type="email" value={form.emailExtra} onChange={(e) => handleTextChange('emailExtra', e.target.value)} placeholder="선택" className={manualFieldCls} />
               </div>
             </div>
           </div>
@@ -664,8 +673,8 @@ export default function BusinessCardAdminApplyModal({
                 );
               })}
             </div>
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-x-4 gap-y-3">
-              <div className="md:col-span-4">
+            <div className="grid grid-cols-1 md:grid-cols-5 gap-x-3 gap-y-3">
+              <div className="md:col-span-5">
                 <label className="block text-[10px] font-black text-slate-400 mb-1">영문 주소🔒</label>
                 <input type="text" readOnly value={form.addressEn} className={`${syncedFieldCls} text-slate-400 cursor-not-allowed font-mono`} />
               </div>
@@ -684,6 +693,10 @@ export default function BusinessCardAdminApplyModal({
               <div>
                 <label className="block text-[10px] font-black text-slate-400 mb-1">영문 이메일🔒</label>
                 <input type="text" readOnly value={form.emailEn} className={`${syncedFieldCls} text-slate-500 cursor-not-allowed font-mono`} />
+              </div>
+              <div>
+                <label className="block text-[10px] font-black text-slate-400 mb-1">영문 추가 이메일🔒</label>
+                <input type="text" readOnly value={form.emailExtraEn || form.emailExtra || ''} className={`${syncedFieldCls} text-slate-500 cursor-not-allowed font-mono`} />
               </div>
             </div>
           </div>

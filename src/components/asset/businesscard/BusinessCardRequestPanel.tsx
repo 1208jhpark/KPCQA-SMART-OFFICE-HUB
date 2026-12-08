@@ -57,6 +57,8 @@ interface RequestHistory {
   faxEn: string;
   email: string;
   emailEn: string;
+  emailExtra?: string | null;
+  emailExtraEn?: string | null;
   additionalKo: string | null;
   additionalEn: string | null;
   addressId?: string | null;
@@ -899,12 +901,13 @@ export default function BusinessCardRequestPanel() {
     }
   };
 
-  const handleEditKoField = (field: 'userName' | 'additionalKo' | 'mobile' | 'phone' | 'email', value: string) => {
+  const handleEditKoField = (field: 'userName' | 'additionalKo' | 'mobile' | 'phone' | 'email' | 'emailExtra', value: string) => {
     setRequestEditForm((prev) => {
       if (!prev) return prev;
       const nextValue = field === 'mobile' ? formatKrPhoneInput(value) : value;
       const updated = { ...prev, [field]: nextValue };
       if (field === 'email') updated.emailEn = nextValue;
+      if (field === 'emailExtra') updated.emailExtraEn = nextValue;
       if (field === 'mobile') updated.mobileEn = formatBusinessCardEnNumber('mobile', nextValue);
       if (field === 'phone') updated.phoneEn = formatBusinessCardEnNumber('phone', nextValue);
       return updated;
@@ -2032,6 +2035,8 @@ export default function BusinessCardRequestPanel() {
                   {isRequestEditing ? <input type="text" value={requestEditForm?.phone || ''} onChange={e => handleEditKoField('phone', e.target.value)} className="w-full p-1.5 border border-blue-300 rounded bg-white font-mono text-xs font-black" /> : <p className="text-slate-900 font-mono">{detailTarget.phone || '-'}</p>}
                   <label className="block text-[10px] text-slate-400 mt-1">이메일</label>
                   {isRequestEditing ? <input type="text" value={requestEditForm?.email || ''} onChange={e => handleEditKoField('email', e.target.value)} className="w-full p-1.5 border border-blue-300 rounded bg-white font-mono text-xs font-black" /> : <p className="text-slate-900 font-mono">{detailTarget.email}</p>}
+                  <label className="block text-[10px] text-slate-400 mt-1">추가 이메일</label>
+                  {isRequestEditing ? <input type="text" value={requestEditForm?.emailExtra || ''} onChange={e => handleEditKoField('emailExtra', e.target.value)} className="w-full p-1.5 border border-blue-300 rounded bg-white font-mono text-xs font-black" placeholder="선택" /> : <p className="text-slate-900 font-mono">{detailTarget.emailExtra || '-'}</p>}
                 </div>
                 <div className="mt-4 p-3 bg-white rounded-xl border border-slate-200 space-y-1.5">
                   {isRequestEditing ? (
@@ -2102,6 +2107,12 @@ export default function BusinessCardRequestPanel() {
                     <input type="text" readOnly value={preview.emailEn || '-'} className={`${syncedCls} font-mono`} />
                   ) : (
                     <p className="text-indigo-900 font-mono">{detailTarget.emailEn || '-'}</p>
+                  )}
+                  <label className="block text-[10px] text-slate-400 mt-1">영문 추가 이메일 (국문 연동)🔒</label>
+                  {isRequestEditing ? (
+                    <input type="text" readOnly value={preview.emailExtraEn || preview.emailExtra || '-'} className={`${syncedCls} font-mono`} />
+                  ) : (
+                    <p className="text-indigo-900 font-mono">{detailTarget.emailExtraEn || detailTarget.emailExtra || '-'}</p>
                   )}
                 </div>
                 <div className="mt-4 p-3 bg-white rounded-xl border border-indigo-100">

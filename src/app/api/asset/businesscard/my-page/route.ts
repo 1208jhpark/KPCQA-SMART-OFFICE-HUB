@@ -32,6 +32,8 @@ const WRITABLE_FIELDS = [
   'addressEn',
   'email',
   'emailEn',
+  'emailExtra',
+  'emailExtraEn',
   'quantity',
 ] as const;
 
@@ -117,6 +119,7 @@ export async function GET() {
         mobile: true,
         phone: true,
         email: true,
+        emailExtra: true,
         zipCode: true,
         addressKo: true,
         fax: true,
@@ -130,6 +133,7 @@ export async function GET() {
         phoneEn: true,
         faxEn: true,
         emailEn: true,
+        emailExtraEn: true,
         userStatus: true,
         adminStatus: true,
         adminFeedback: true,

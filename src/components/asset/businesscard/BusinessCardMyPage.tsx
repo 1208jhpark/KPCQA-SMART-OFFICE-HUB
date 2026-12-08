@@ -76,6 +76,8 @@ interface RequestHistory {
   faxEn?: string;
   email?: string;
   emailEn?: string;
+  emailExtra?: string | null;
+  emailExtraEn?: string | null;
   additionalKo?: string;
   additionalEn?: string;
   addressId: string;
@@ -185,6 +187,7 @@ export default function BusinessCardMyPage({ currentUser }: CurrentUserProps) {
     phone: '', phoneEn: '',
     fax: '', faxEn: '', 
     email: '', emailEn: '',
+    emailExtra: '', emailExtraEn: '',
     addressId: '', 
     zipCode: '',
     addressKo: '',
@@ -224,6 +227,8 @@ export default function BusinessCardMyPage({ currentUser }: CurrentUserProps) {
     faxEn: stripBusinessCardEnPlus(addr?.faxEn || ''),
     email: '',
     emailEn: '',
+    emailExtra: '',
+    emailExtraEn: '',
     addressId: addr?.id || '',
     zipCode: addr?.zipCode || '',
     addressKo: formatCompanyAddressKo(addr || {}),
@@ -632,6 +637,8 @@ export default function BusinessCardMyPage({ currentUser }: CurrentUserProps) {
       faxEn: stripBusinessCardEnPlus(row.faxEn || ''),
       email: row.email || '',
       emailEn: row.emailEn || '',
+      emailExtra: row.emailExtra || '',
+      emailExtraEn: row.emailExtraEn || '',
       addressId: row.addressId || '',
       zipCode: row.zipCode || '',
       addressKo: row.addressKo || '',
@@ -729,6 +736,7 @@ export default function BusinessCardMyPage({ currentUser }: CurrentUserProps) {
       const updated = { ...prev, [field]: nextValue };
       // 성명/영문성명은 계정 연동 독립 필드 — 국문 수정 시 영문을 지우지 않음
       if (field === 'email') updated.emailEn = nextValue;
+      if (field === 'emailExtra') updated.emailExtraEn = nextValue;
       if (field === 'mobile') updated.mobileEn = formatEnNumber('mobile', nextValue);
       if (field === 'phone') updated.phoneEn = formatEnNumber('phone', nextValue);
       return updated;
@@ -774,6 +782,8 @@ export default function BusinessCardMyPage({ currentUser }: CurrentUserProps) {
       fax: form.fax, faxEn: stripBusinessCardEnPlus(form.faxEn),
       addressId: form.addressId, zipCode: form.zipCode, addressKo: form.addressKo, addressEn: form.addressEn,
       email: form.email, emailEn: form.emailEn,
+      emailExtra: form.emailExtra || '',
+      emailExtraEn: form.emailExtraEn || form.emailExtra || '',
       quantity: form.quantity
     };
 
@@ -1299,8 +1309,8 @@ export default function BusinessCardMyPage({ currentUser }: CurrentUserProps) {
               })}
             </div>
 
-            {/* 3행: 주소지 ~ 이메일 한 줄 (국문주소만 넓게) */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-8 gap-x-3 gap-y-3">
+            {/* 3행: 주소지 ~ 이메일·추가이메일 (주소 칸 축소로 9열) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-9 gap-x-2 gap-y-3">
               <div className="min-w-0">
                 <label className={manualLabelCls} title="주소지 선택(국문주소/팩스번호 연동)">
                   주소지 선택(팩스연동) *
@@ -1338,6 +1348,10 @@ export default function BusinessCardMyPage({ currentUser }: CurrentUserProps) {
               <div className="min-w-0">
                 <label className="block text-[10px] font-medium text-blue-600 mb-1">이메일 *</label>
                 <input type="email" required disabled={isReadOnly} value={form.email} onChange={(e) => handleTextChange('email', e.target.value)} className={syncedFieldCls} />
+              </div>
+              <div className="min-w-0">
+                <label className="block text-[10px] font-medium text-slate-500 mb-1">추가 이메일</label>
+                <input type="email" disabled={isReadOnly} value={form.emailExtra} onChange={(e) => handleTextChange('emailExtra', e.target.value)} placeholder="선택" className={manualFieldCls} />
               </div>
             </div>
           </div>
@@ -1415,8 +1429,8 @@ export default function BusinessCardMyPage({ currentUser }: CurrentUserProps) {
               })}
             </div>
 
-            {/* 영문 주소 ~ 영문 이메일 한 줄 (국문 3행과 동일 밀도) */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-8 gap-x-3 gap-y-3">
+            {/* 영문 주소 ~ 영문 이메일·추가이메일 (국문 3행과 동일 밀도) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-9 gap-x-2 gap-y-3">
               <div className="min-w-0 sm:col-span-2 xl:col-span-4">
                 <label className={lockedLabelCls}>영문 주소🔒</label>
                 <input type="text" readOnly value={form.addressEn} className={`${lockedFieldCls} font-mono`} title={form.addressEn} />
@@ -1446,6 +1460,10 @@ export default function BusinessCardMyPage({ currentUser }: CurrentUserProps) {
               <div className="min-w-0">
                 <label className={lockedLabelCls}>영문 이메일🔒</label>
                 <input type="text" readOnly value={form.emailEn} className={`${lockedFieldCls} font-mono`} />
+              </div>
+              <div className="min-w-0">
+                <label className={lockedLabelCls}>영문 추가 이메일🔒</label>
+                <input type="text" readOnly value={form.emailExtraEn || form.emailExtra || ''} className={`${lockedFieldCls} font-mono`} />
               </div>
             </div>
           </div>

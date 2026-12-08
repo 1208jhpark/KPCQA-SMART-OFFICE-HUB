@@ -37,6 +37,7 @@ export const BUSINESS_CARD_ORDER_HEADERS = [
   '전화번호',
   '팩스',
   '이메일',
+  '추가이메일',
   '영문이름',
   '영문본부',
   '영문소속',
@@ -47,6 +48,7 @@ export const BUSINESS_CARD_ORDER_HEADERS = [
   '영문전화',
   '영문팩스',
   '이메일(영문)',
+  '추가이메일(영문)',
 ] as const;
 
 export type BusinessCardOrderHeader = (typeof BUSINESS_CARD_ORDER_HEADERS)[number];
@@ -75,6 +77,7 @@ const BUSINESS_CARD_ORDER_GROUPS = [
       '전화번호',
       '팩스',
       '이메일',
+      '추가이메일',
     ] as BusinessCardOrderHeader[],
     ...CONTACT_COLORS,
   },
@@ -91,6 +94,7 @@ const BUSINESS_CARD_ORDER_GROUPS = [
       '영문전화',
       '영문팩스',
       '이메일(영문)',
+      '추가이메일(영문)',
     ] as BusinessCardOrderHeader[],
     ...EN_COLORS,
   },
@@ -119,6 +123,7 @@ export type BusinessCardOrderExcelSource = {
   phone?: string | null;
   fax?: string | null;
   email?: string | null;
+  emailExtra?: string | null;
   userNameEn?: string | null;
   deptHeadEn?: string | null;
   deptNameEn?: string | null;
@@ -129,6 +134,7 @@ export type BusinessCardOrderExcelSource = {
   phoneEn?: string | null;
   faxEn?: string | null;
   emailEn?: string | null;
+  emailExtraEn?: string | null;
 };
 
 function dash(v: unknown) {
@@ -155,6 +161,7 @@ export function buildBusinessCardOrderExcelRows(
     전화번호: dash(r.phone),
     팩스: dash(r.fax),
     이메일: dash(r.email),
+    추가이메일: dash(r.emailExtra),
     영문이름: dash(r.userNameEn),
     영문본부: dash(r.deptHeadEn),
     영문소속: dash(r.deptNameEn),
@@ -165,6 +172,7 @@ export function buildBusinessCardOrderExcelRows(
     영문전화: dash(stripBusinessCardEnPlus(r.phoneEn || '')),
     영문팩스: dash(stripBusinessCardEnPlus(r.faxEn || '')),
     '이메일(영문)': dash(r.emailEn || r.email),
+    '추가이메일(영문)': dash(r.emailExtraEn || r.emailExtra),
   }));
 }
 
