@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import CorpCardScaffold from '@/components/asset/corp-card/CorpCardScaffold';
 import ParkingPendingCategoryChart from '@/components/asset/parking/ParkingPendingCategoryChart';
 import WindowedPagination from '@/components/common/WindowedPagination';
+import DeptAssigneeLine, { useDeptAssignees } from '@/components/common/DeptAssigneeLine';
 import { getKSTDateString, getKSTNowYearMonth, getKSTYearMonthParts } from '@/utils/dateUtils';
 import { writeParkingHistoryExcelBuffer } from '@/lib/parking-history-excel';
 import {
@@ -68,6 +69,7 @@ const MONTHS = ['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11'
 
 export default function ParkingMasterHistoryModule() {
   const nowYm = getKSTNowYearMonth();
+  const { editorNames } = useDeptAssignees(PARKING_HISTORY_PATH);
   const [items, setItems] = useState<ParkingItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -210,12 +212,13 @@ export default function ParkingMasterHistoryModule() {
       />
       <div className="bg-white border border-slate-200 rounded-lg shadow-sm overflow-hidden">
         <div className="p-4 px-6 bg-zinc-700 border-b border-zinc-800 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0 flex-wrap">
             <div className="w-2.5 h-2.5 rounded-full bg-zinc-300" />
             <h2 className="text-sm font-medium text-white tracking-tight">발급 완료 이력</h2>
             <span className="text-[11px] font-medium bg-white/15 text-white px-2 py-0.5 rounded-md">
               {filteredItems.length}건
             </span>
+            <DeptAssigneeLine editorNames={editorNames} onColor />
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center gap-1.5 bg-white px-2.5 rounded-lg border border-slate-200 shadow-sm h-7 box-border">

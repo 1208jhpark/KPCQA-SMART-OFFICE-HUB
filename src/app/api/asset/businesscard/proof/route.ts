@@ -7,6 +7,17 @@ import {
   authorizeAnyMenuPaths,
   authErrorToResponse,
 } from '@/lib/server-auth-guard';
+import {
+  bcProofPrivatePath,
+  ensureBcProofStorageDir,
+  readBcProofFile,
+  sanitizeBcProofStoredName,
+  unlinkBcProofFile,
+} from '@/lib/businesscard-proof-storage';
+import {
+  assertRowInBusinessCardDeptScope,
+  resolveBusinessCardDeptScope,
+} from '@/lib/businesscard-dept-scope';
 
 export const dynamic = 'force-dynamic';
 
@@ -14,9 +25,8 @@ const MASTER_PATH = '/asset/businesscard/master/order';
 const ARCHIVE_PATH = '/asset/businesscard/master/archive';
 const REQUESTS_PATH = '/asset/businesscard/master/requests';
 const MY_PATH = '/asset/businesscard/my-page';
+const DEPT_PATH = '/asset/businesscard/dept';
 const MASTER_PROOF_PATHS = [MASTER_PATH, ARCHIVE_PATH, REQUESTS_PATH];
-
-const UPLOAD_DIR = path.join(process.cwd(), 'public', 'uploads', 'businesscard-proof');
 
 const ALLOWED_EXT = new Set([
   '.pdf',
@@ -29,12 +39,6 @@ const ALLOWED_EXT = new Set([
   '.zip',
 ]);
 const MAX_BYTES = 20 * 1024 * 1024; // 20MB
-
-async function ensureDir() {
-  try {
-    await fs.mkdir(UPLOAD_DIR, { recursive: true });
-  } catch {}
-}
 
 function sessionEmail(user: { email?: string | null }) {
   return String(user?.email || '').trim().toLowerCase();
@@ -101,10 +105,37 @@ export async function GET(req: Request) {
       return NextResponse.json({ message: '신청 ID가 필요합니다.' }, { status: 400 });
     }
 
+    // 로그인·메뉴 권한 먼저 (미로그인에 ID 존재 여부 노출 방지)
+    let isMaster = false;
+    let authVia: 'master' | 'my' | 'dept' = 'master';
+    let authUser: { email?: string | null; name?: string | null } | null = null;
+    let deptAuthForScope: Awaited<ReturnType<typeof authorizeApi>> | null = null;
+    try {
+      const masterAuth = await authorizeAnyMenuPaths(MASTER_PROOF_PATHS);
+      isMaster = true;
+      authVia = 'master';
+      authUser = masterAuth.user;
+    } catch {
+      try {
+        const myAuth = await authorizeApi(MY_PATH);
+        authVia = 'my';
+        authUser = myAuth.user;
+      } catch {
+        const deptAuth = await authorizeApi(DEPT_PATH);
+        authVia = 'dept';
+        authUser = deptAuth.user;
+        deptAuthForScope = deptAuth;
+      }
+    }
+
     const row = await prisma.businessCardRequest.findUnique({
       where: { id },
       select: {
         userEmail: true,
+        applicantType: true,
+        unitId: true,
+        deptName: true,
+        deptHead: true,
         ...PROOF_SELECT,
       },
     });
@@ -112,18 +143,17 @@ export async function GET(req: Request) {
       return NextResponse.json({ message: '신청 건을 찾을 수 없습니다.' }, { status: 404 });
     }
 
-    let isMaster = false;
-    let authUser: { email?: string | null; name?: string | null } | null = null;
-    try {
-      const masterAuth = await authorizeAnyMenuPaths(MASTER_PROOF_PATHS);
-      isMaster = true;
-      authUser = masterAuth.user;
-    } catch {
-      const myAuth = await authorizeApi(MY_PATH);
-      authUser = myAuth.user;
-      const email = sessionEmail(myAuth.user);
+    if (authVia === 'my') {
+      const email = sessionEmail(authUser || {});
       if (email !== String(row.userEmail || '').trim().toLowerCase()) {
         return NextResponse.json({ message: '본인 신청 건만 조회할 수 있습니다.' }, { status: 403 });
+      }
+    } else if (authVia === 'dept') {
+      if (String(row.applicantType || '').trim() !== '부서') {
+        return NextResponse.json({ message: '부서용 신청 건만 조회할 수 있습니다.' }, { status: 403 });
+      }
+      if (deptAuthForScope) {
+        assertRowInBusinessCardDeptScope(row, resolveBusinessCardDeptScope(deptAuthForScope));
       }
     }
 
@@ -139,14 +169,15 @@ export async function GET(req: Request) {
       return NextResponse.json({ message: '업로드된 시안이 없습니다.' }, { status: 404 });
     }
 
-    const filePath = path.join(UPLOAD_DIR, row.proofStoredFileName);
     try {
-      const fileBuffer = await fs.readFile(filePath);
+      const fileBuffer = await readBcProofFile(row.proofStoredFileName);
       const encodedName = encodeURIComponent(row.proofFileName);
-      return new NextResponse(fileBuffer, {
+      return new NextResponse(new Uint8Array(fileBuffer), {
         headers: {
           'Content-Type': row.proofMimeType || 'application/octet-stream',
           'Content-Disposition': `attachment; filename*=UTF-8''${encodedName}`,
+          'Cache-Control': 'private, no-store',
+          'X-Content-Type-Options': 'nosniff',
         },
       });
     } catch {
@@ -169,7 +200,7 @@ export async function POST(req: Request) {
     const auth = await authorizeAnyMenuPaths(MASTER_PROOF_PATHS, {
       requireEditor: true,
     });
-    await ensureDir();
+    await ensureBcProofStorageDir();
 
     const formData = await req.formData();
     const requestId = String(formData.get('requestId') || '').trim();
@@ -202,14 +233,14 @@ export async function POST(req: Request) {
     }
 
     if (existing.proofStoredFileName) {
-      try {
-        await fs.unlink(path.join(UPLOAD_DIR, existing.proofStoredFileName));
-      } catch {}
+      await unlinkBcProofFile(existing.proofStoredFileName);
     }
 
     const timestamp = Date.now();
-    const storedFileName = `proof_${requestId.slice(0, 8)}_${timestamp}${ext}`;
-    const targetPath = path.join(UPLOAD_DIR, storedFileName);
+    const storedFileName = sanitizeBcProofStoredName(
+      `proof_${requestId.slice(0, 8)}_${timestamp}${ext}`
+    );
+    const targetPath = bcProofPrivatePath(storedFileName);
     const arrayBuffer = await file.arrayBuffer();
     await fs.writeFile(targetPath, Buffer.from(arrayBuffer));
 
@@ -293,9 +324,7 @@ export async function PATCH(req: Request) {
         );
       }
       if (row.proofStoredFileName) {
-        try {
-          await fs.unlink(path.join(UPLOAD_DIR, row.proofStoredFileName));
-        } catch {}
+        await unlinkBcProofFile(row.proofStoredFileName);
       }
       const updated = await prisma.businessCardRequest.update({
         where: { id },
@@ -357,16 +386,27 @@ export async function PATCH(req: Request) {
     }
 
     let isMaster = false;
+    let authVia: 'master' | 'my' | 'dept' = 'master';
     let authUser: { email?: string | null; name?: string | null };
+    let deptAuthForScope: Awaited<ReturnType<typeof authorizeApi>> | null = null;
     try {
       const masterAuth = await authorizeAnyMenuPaths(MASTER_PROOF_PATHS, {
         requireEditor: true,
       });
       isMaster = true;
+      authVia = 'master';
       authUser = masterAuth.user;
     } catch {
-      const myAuth = await authorizeApi(MY_PATH, { requireEditor: true });
-      authUser = myAuth.user;
+      try {
+        const myAuth = await authorizeApi(MY_PATH, { requireEditor: true });
+        authVia = 'my';
+        authUser = myAuth.user;
+      } catch {
+        const deptAuth = await authorizeApi(DEPT_PATH, { requireEditor: true });
+        authVia = 'dept';
+        authUser = deptAuth.user;
+        deptAuthForScope = deptAuth;
+      }
     }
 
     const email = sessionEmail(authUser);
@@ -375,6 +415,10 @@ export async function PATCH(req: Request) {
       select: {
         id: true,
         userEmail: true,
+        applicantType: true,
+        unitId: true,
+        deptName: true,
+        deptHead: true,
         proofFileName: true,
         proofStoredFileName: true,
         proofMailReviewedAt: true,
@@ -385,8 +429,21 @@ export async function PATCH(req: Request) {
       return NextResponse.json({ message: '신청 건을 찾을 수 없습니다.' }, { status: 404 });
     }
     if (!isMaster) {
-      if (email !== String(row.userEmail || '').trim().toLowerCase()) {
-        return NextResponse.json({ message: '본인 신청 건만 확정할 수 있습니다.' }, { status: 403 });
+      const isOwner = email === String(row.userEmail || '').trim().toLowerCase();
+      const isDeptPool = String(row.applicantType || '').trim() === '부서';
+      if (authVia === 'my') {
+        if (!isOwner) {
+          return NextResponse.json({ message: '본인 신청 건만 확정할 수 있습니다.' }, { status: 403 });
+        }
+      } else if (authVia === 'dept') {
+        if (!isDeptPool) {
+          return NextResponse.json({ message: '부서용 신청 건만 확정할 수 있습니다.' }, { status: 403 });
+        }
+        if (deptAuthForScope) {
+          assertRowInBusinessCardDeptScope(row, resolveBusinessCardDeptScope(deptAuthForScope));
+        }
+      } else if (!isOwner && !isDeptPool) {
+        return NextResponse.json({ message: '본인·부서용 신청 건만 확정할 수 있습니다.' }, { status: 403 });
       }
     }
 

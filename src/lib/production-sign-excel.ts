@@ -447,12 +447,13 @@ export async function createGroupedOrderWorkbook<H extends string>(opts: {
     }
   });
 
+  // 내용·헤더 기준 열 너비 자동 조정
   headers.forEach((key, idx) => {
     let max = excelDisplayWidth(key);
-    for (let r = 2; r <= sheet.rowCount; r += 1) {
+    for (let r = 1; r <= sheet.rowCount; r += 1) {
       max = Math.max(max, excelDisplayWidth(sheet.getRow(r).getCell(idx + 1).value));
     }
-    sheet.getColumn(idx + 1).width = Math.min(255, Math.max(4, max + 2));
+    sheet.getColumn(idx + 1).width = Math.min(255, Math.max(6, max + 3));
   });
 
   sheet.views = [{ state: 'frozen', xSplit: 0, ySplit: 2, topLeftCell: 'A3' }];

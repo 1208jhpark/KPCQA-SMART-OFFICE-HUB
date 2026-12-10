@@ -22,9 +22,11 @@ export const dynamic = 'force-dynamic';
 const MENU_PATHS = [
   '/asset/businesscard/master/order',
   '/asset/businesscard/master/requests',
+  '/asset/businesscard/dept',
 ];
 const READ_PATHS = [
   '/asset/businesscard/my-page',
+  '/asset/businesscard/dept',
   '/asset/businesscard/master/order',
   '/asset/businesscard/master/requests',
   '/asset/businesscard/master/archive',

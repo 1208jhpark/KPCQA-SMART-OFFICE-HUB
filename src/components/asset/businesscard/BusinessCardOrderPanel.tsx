@@ -46,6 +46,7 @@ import {
   sanitizeGroupwareMailShortcutUrl,
 } from '@/lib/groupware-mail-shortcut';
 import WindowedPagination from '@/components/common/WindowedPagination';
+import DeptAssigneeLine, { useDeptAssignees } from '@/components/common/DeptAssigneeLine';
 
 const MENU_PATH = '/asset/businesscard/master/order';
 const DISABLED_ACTION_BTN =
@@ -168,6 +169,27 @@ function collectInspectMaps(batchList: OrderBatch[]) {
 
 function formatBatchNo(id: string) {
   return String(id || '').replace(/^BATCH-/, 'PO-BC-');
+}
+
+/** 부서용(외부 심사원) 전용 묶음 — 자체 발주, 명세대조만 */
+function isDeptBatch(batch: OrderBatch) {
+  const items = batch.items || [];
+  return (
+    items.length > 0 &&
+    items.every((it) => String(it.applicantType || '').trim() === '부서')
+  );
+}
+
+function isDeptItem(item: RequestHistory) {
+  return String(item.applicantType || '').trim() === '부서';
+}
+
+/** dept 「시안 · 발주확정하기」 연동: processDate 또는 묶음 dispatchedDate */
+function getDeptDispatchLabel(batch: OrderBatch): '부서 대기중' | '부서 발주확정' {
+  if (String(batch.dispatchedDate || '').trim()) return '부서 발주확정';
+  const items = batch.items || [];
+  if (items.some((it) => String(it.processDate || '').trim())) return '부서 발주확정';
+  return '부서 대기중';
 }
 
 function ColumnGearButton({
@@ -347,6 +369,7 @@ export default function BusinessCardOrderPanel() {
     () => resolveInterfaceEditState(currentUser, interfaceConfig).isEditor,
     [currentUser, interfaceConfig]
   );
+  const { editorNames } = useDeptAssignees(MENU_PATH);
   const alertNoEditPermission = () => alert('편집 권한이 없습니다.');
 // 🚀 [수정] 견적 대조 상태 변수 (id 추가)
 const [compareResult, setCompareResult] = useState<{
@@ -404,6 +427,9 @@ const statementFileInputRef = useRef<HTMLInputElement>(null);
     left: number;
   } | null>(null);
   const actionMenuRef = useRef<HTMLDivElement | null>(null);
+  /** 사용안내 팝오버 */
+  const [guideOpen, setGuideOpen] = useState(false);
+  const guideRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!actionMenu) return;
@@ -423,6 +449,24 @@ const statementFileInputRef = useRef<HTMLInputElement>(null);
       window.removeEventListener('resize', onWin);
     };
   }, [actionMenu]);
+
+  useEffect(() => {
+    if (!guideOpen) return;
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node | null;
+      if (guideRef.current?.contains(t)) return;
+      setGuideOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setGuideOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [guideOpen]);
 
   useEffect(() => {
     setActionMenu(null);
@@ -2251,41 +2295,73 @@ return (
   </p>
 </div>
 
-      <div className="bg-amber-50 border border-amber-200 rounded-xl p-3.5 text-[10px] text-amber-800 font-medium leading-relaxed">
-        <div className="grid grid-cols-[1.25rem_8.5rem_1fr] gap-x-2 gap-y-1.5 items-start">
-          <span className="pt-px">💡</span>
-          <span className="font-medium text-slate-900 whitespace-nowrap">1) 발주진행</span>
-          <span>
-            발주서 엑셀↓ + 메일 작성(그룹웨어){' '}
-            <b className="font-medium text-amber-600">→</b> 시안업로드{' '}
-            <span className="text-amber-700">또는</span> 메일확인요청{' '}
-            <b className="font-medium text-amber-600">→</b> 시안확정(신청자 또는 관리자 클릭){' '}
-            <b className="font-medium text-amber-600">→</b> 최종 발주확정일 지정 (시안확정 후 최종메일 송부)
-          </span>
-
-          <span aria-hidden />
-          <span className="font-medium text-slate-900 whitespace-nowrap">2) 수령 및 지급</span>
-          <span>
-            물품 수령검수 <b className="font-medium text-amber-600">→</b> 사용자 지급
-          </span>
-
-          <span aria-hidden />
-          <span className="font-medium text-slate-900 whitespace-nowrap">3) 명세 대조·검수</span>
-          <span>
-            명세서 업로드 또는 수기 검수 확정{' '}
-            <b className="font-medium text-amber-600">→</b> 완료 보관함 이동
-          </span>
+      <div className="space-y-2">
+        <div className="flex justify-end relative z-[60]" ref={guideRef}>
+          <button
+            type="button"
+            aria-expanded={guideOpen}
+            aria-haspopup="dialog"
+            onClick={() => setGuideOpen((v) => !v)}
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium border shadow-sm transition-colors whitespace-nowrap ${
+              guideOpen
+                ? 'bg-amber-100 border-amber-300 text-amber-900'
+                : 'bg-white border-slate-200 text-slate-700 hover:bg-amber-50 hover:border-amber-200 hover:text-amber-900'
+            }`}
+          >
+            <span aria-hidden>💡</span>
+            사용안내
+          </button>
+          {guideOpen ? (
+            <div
+              role="dialog"
+              aria-label="외주발주 사용안내"
+              className="absolute right-0 top-full mt-1.5 z-50 w-[min(26rem,calc(100vw-2rem))] max-h-[min(70vh,32rem)] overflow-y-auto rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-[11px] font-medium text-amber-900 leading-relaxed shadow-lg"
+            >
+              <p className="text-[10px] font-black text-amber-800 mb-1.5 tracking-tight">
+                외주발주 · 사용방법
+              </p>
+              <div className="space-y-3 text-amber-900/95">
+                <ol className="list-decimal pl-3.5 space-y-1.5">
+                  <li>
+                    <span className="font-black">발주진행</span>: 발주서 엑셀↓ + 메일 작성(그룹웨어) →
+                    시안업로드 또는 메일확인요청 → 시안확정(신청자 또는 관리자) → 최종 발주확정일 지정
+                    (시안확정 후 최종메일 송부)
+                  </li>
+                  <li>
+                    <span className="font-black">수령 및 지급</span>: 물품 수령검수 → 사용자 지급
+                  </li>
+                  <li>
+                    <span className="font-black">명세 대조·검수</span>: 명세서 업로드 또는 수기 검수
+                    확정 → 완료 보관함 이동
+                  </li>
+                </ol>
+                <div className="border-t border-amber-200/80 pt-2.5 space-y-1.5">
+                  <p className="text-[10px] font-black text-amber-800 tracking-tight">*시안확인 상태</p>
+                  <ol className="list-decimal pl-3.5 space-y-1">
+                    <li>
+                      <span className="font-black">시안확인대기</span>: 시안 파일·메일확인요청 미완료
+                    </li>
+                    <li>
+                      <span className="font-black">시안확정대기</span>: 시안 준비 완료 · 시안확정 전
+                    </li>
+                    <li>
+                      <span className="font-black">시안확정완료</span>: 묶음 전 건 시안확정 · 발주확정
+                      가능
+                    </li>
+                  </ol>
+                </div>
+              </div>
+            </div>
+          ) : null}
         </div>
-      </div>
 
     {/* 외주 발주 묶음 대장 */}
     <div className={`bg-white border border-indigo-200 rounded-lg shadow-sm ${orgMenuOpen ? 'overflow-visible' : 'overflow-hidden'}`}>
       <div className={`p-4 px-6 bg-indigo-50 border-b border-indigo-200 flex flex-wrap items-center justify-between gap-4 relative ${orgMenuOpen ? 'z-[80] overflow-visible' : ''}`}>
-        <div className="flex items-start gap-2">
-          <div className="w-2.5 h-2.5 rounded-full bg-indigo-600 mt-1.5 shrink-0" />
-          <div>
-            <h2 className="text-sm font-medium text-slate-800 tracking-tight">외주 발주 묶음 관리 대장</h2>
-          </div>
+        <div className="flex items-center gap-2 flex-wrap min-w-0">
+          <div className="w-2.5 h-2.5 rounded-full bg-indigo-600 shrink-0" />
+          <h2 className="text-sm font-medium text-slate-800 tracking-tight">외주 발주 묶음 관리 대장</h2>
+          <DeptAssigneeLine editorNames={editorNames} />
         </div>
         
         <div className={`flex items-center gap-2 flex-wrap ml-auto ${orgMenuOpen ? 'relative z-[90] overflow-visible' : ''}`}>
@@ -2569,6 +2645,7 @@ return (
               </tr>
             ) : paginatedBatches.map((batch, batchIdx) => {
               const allDispatched = Boolean(batch.dispatchedDate);
+              const deptOnly = isDeptBatch(batch);
               /** 발주확정 후 발주서·메일작성은 회색 (클릭은 유지) — 제작물 inspection과 동일 */
               const prepActionBtnClass = allDispatched
                 ? 'bg-slate-100 hover:bg-slate-200/80 text-slate-400 border border-slate-200'
@@ -2634,41 +2711,63 @@ return (
                     </button>
                   </td>
                   <td className="px-2 text-center">
-                    <button
-                      type="button"
-                      onClick={() => openEmailModal(batch)}
-                      title={
-                        allDispatched
-                          ? '발주완료 후에도 메일 양식을 다시 열 수 있습니다'
-                          : '그룹웨어 발송용 메일 양식 열기'
-                      }
-                      className={`px-2.5 py-1 text-[11px] font-medium rounded-lg w-full whitespace-nowrap transition-colors ${prepActionBtnClass}`}
-                    >
-                      메일 바로가기
-                    </button>
+                    {deptOnly ? (
+                      <span className="font-medium text-slate-300">-</span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => openEmailModal(batch)}
+                        title={
+                          allDispatched
+                            ? '발주완료 후에도 메일 양식을 다시 열 수 있습니다'
+                            : '그룹웨어 발송용 메일 양식 열기'
+                        }
+                        className={`px-2.5 py-1 text-[11px] font-medium rounded-lg w-full whitespace-nowrap transition-colors ${prepActionBtnClass}`}
+                      >
+                        메일 바로가기
+                      </button>
+                    )}
                   </td>
                   <td
                     className="px-1 text-center cursor-pointer"
                     onClick={() => toggleBatchExpand(batch.id)}
-                    title="클릭하면 상세에서 시안 업로드·확정"
+                    title={deptOnly ? '부서용 — 시안확인 생략' : '클릭하면 상세에서 시안 업로드·확정'}
                   >
-                    {(() => {
-                      const proofStatus = getBatchProofStatus(batch);
-                      const cls =
-                        proofStatus === '시안확정완료'
-                          ? 'text-slate-700'
-                          : proofStatus === '시안확정대기'
-                            ? 'text-amber-600'
-                            : 'text-slate-500';
-                      return (
-                        <span className={`font-medium whitespace-nowrap ${cls}`}>
-                          {proofStatus}
-                        </span>
-                      );
-                    })()}
+                    {deptOnly ? (
+                      <span className="font-medium text-slate-300">-</span>
+                    ) : (
+                      (() => {
+                        const proofStatus = getBatchProofStatus(batch);
+                        const cls =
+                          proofStatus === '시안확정완료'
+                            ? 'text-slate-700'
+                            : proofStatus === '시안확정대기'
+                              ? 'text-amber-600'
+                              : 'text-slate-500';
+                        return (
+                          <span className={`font-medium whitespace-nowrap ${cls}`}>
+                            {proofStatus}
+                          </span>
+                        );
+                      })()
+                    )}
                   </td>
                   <td className="px-2 text-center border-r border-slate-200">
-                    {allDispatched ? (
+                    {deptOnly ? (
+                      (() => {
+                        const label = getDeptDispatchLabel(batch);
+                        return (
+                          <span
+                            className={`font-medium whitespace-nowrap ${
+                              label === '부서 발주확정' ? 'text-slate-800' : 'text-amber-600'
+                            }`}
+                            title="부서 페이지 「시안 · 발주확정하기」 상태 연동"
+                          >
+                            {label}
+                          </span>
+                        );
+                      })()
+                    ) : allDispatched ? (
                       <span className="font-medium text-slate-800 whitespace-nowrap">
                         {batch.dispatchedDate}
                       </span>
@@ -2703,33 +2802,39 @@ return (
                   <td
                     className="px-1 text-center cursor-pointer"
                     onClick={() => toggleBatchExpand(batch.id)}
-                    title="클릭하면 신청 상세를 펼칩니다"
+                    title={deptOnly ? '부서용 — 수령검수 생략' : '클릭하면 신청 상세를 펼칩니다'}
                   >
-                    {(() => {
-                      const items = batch.items || [];
-                      const total = items.length;
-                      const received = items.filter(
-                        (it) => it.adminStatus === '수령완료' || it.adminStatus === '지급완료'
-                      ).length;
-                      /** 발주확정 후 미수령만 빨강 — 확정 전에는 차분히 */
-                      const pendingCls = allDispatched ? 'text-red-600' : 'text-slate-500';
-                      if (total > 0 && received >= total) {
+                    {deptOnly ? (
+                      <span className="font-medium text-slate-300">-</span>
+                    ) : (
+                      (() => {
+                        const items = batch.items || [];
+                        const total = items.length;
+                        const received = items.filter(
+                          (it) => it.adminStatus === '수령완료' || it.adminStatus === '지급완료'
+                        ).length;
+                        /** 발주확정 후 미수령만 빨강 — 확정 전에는 차분히 */
+                        const pendingCls = allDispatched ? 'text-red-600' : 'text-slate-500';
+                        if (total > 0 && received >= total) {
+                          return (
+                            <span className="font-medium text-slate-800 whitespace-nowrap">
+                              수령완료
+                            </span>
+                          );
+                        }
                         return (
-                          <span className="font-medium text-slate-800 whitespace-nowrap">
-                            수령완료
+                          <span className={`font-medium whitespace-nowrap ${pendingCls}`}>
+                            수령 {received}/{total}
+                            {total - received > 0 ? ` · 대기 ${total - received}` : null}
                           </span>
                         );
-                      }
-                      return (
-                        <span className={`font-medium whitespace-nowrap ${pendingCls}`}>
-                          수령 {received}/{total}
-                          {total - received > 0 ? ` · 대기 ${total - received}` : null}
-                        </span>
-                      );
-                    })()}
+                      })()
+                    )}
                   </td>
                   <td className="px-2 text-center border-r border-slate-200 whitespace-nowrap">
-                    {batch.status === '지급완료' ? (
+                    {deptOnly ? (
+                      <span className="font-medium text-slate-300">-</span>
+                    ) : batch.status === '지급완료' ? (
                       <span className="font-medium whitespace-nowrap text-slate-800">지급완료</span>
                     ) : batch.status === '수령완료' ||
                       ((batch.items || []).length > 0 &&
@@ -2987,6 +3092,8 @@ return (
                           <span className="text-[10px] font-medium whitespace-nowrap block">
                             {item.applicantType === '관리자대행' ? (
                               <span className="text-indigo-700">관리자대행</span>
+                            ) : item.applicantType === '부서' ? (
+                              <span className="text-indigo-700">부서</span>
                             ) : (
                               <span className="text-slate-500">본인</span>
                             )}
@@ -3023,9 +3130,11 @@ return (
                         </td>
                         {/* 메일 ↓ — */}
                         <td className="px-2 text-center text-slate-300 bg-slate-50/80">—</td>
-                        {/* 시안확인 ↓ 업로드 또는 개별메일확인 → 확정 */}
+                        {/* 시안확인 ↓ 업로드 또는 개별메일확인 → 확정 (부서용은 -) */}
                         <td className="px-1 text-center bg-slate-50/80">
-                          {item.adminStatus === '발주완료' ||
+                          {isDeptItem(item) ? (
+                            <span className="text-[10px] font-medium text-slate-300">-</span>
+                          ) : item.adminStatus === '발주완료' ||
                           item.adminStatus === '수령완료' ||
                           item.adminStatus === '지급완료' ? (
                             <div className="inline-flex flex-col items-center gap-1">
@@ -3183,9 +3292,11 @@ return (
                         </td>
                         {/* 발주완료 ↓ — */}
                         <td className="px-2 text-center text-slate-300 border-r border-slate-200 bg-slate-50/80">—</td>
-                        {/* 수령검수 ↓ 수령확정 */}
+                        {/* 수령검수 ↓ 수령확정 (부서용은 -) */}
                         <td className="px-1 text-center bg-slate-50/80">
-                          {item.adminStatus === '수령완료' || item.adminStatus === '지급완료' ? (
+                          {isDeptItem(item) ? (
+                            <span className="text-[10px] font-medium text-slate-300">-</span>
+                          ) : item.adminStatus === '수령완료' || item.adminStatus === '지급완료' ? (
                             <span className="text-[10px] font-medium text-slate-800 whitespace-nowrap">
                               수령완료
                             </span>
@@ -3283,6 +3394,7 @@ return (
         />
       )}
     </div>
+      </div>
 
     {actionMenu &&
       createPortal(

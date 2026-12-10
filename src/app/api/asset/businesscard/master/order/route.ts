@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { getKSTDateString } from '@/utils/dateUtils';
 import { authorizeApi, authorizeAnyMenuPaths, authErrorToResponse } from '@/lib/server-auth-guard';
+import { healOrphanDeptOrderBatches } from '@/lib/businesscard-order-batch';
 
 export const dynamic = 'force-dynamic';
 
@@ -18,6 +19,15 @@ export async function GET(req: Request) {
     await authorizeAnyMenuPaths(READ_PATHS);
     const { searchParams } = new URL(req.url);
     const isArchivedParam = searchParams.get('isArchived');
+
+    // 부서용 신청(묶음 미연결) 백필 — order 목록에 즉시 노출
+    if (isArchivedParam !== 'true') {
+      try {
+        await healOrphanDeptOrderBatches();
+      } catch (e) {
+        console.error('[businesscard/master/order GET heal]', e);
+      }
+    }
 
     const whereCondition =
       isArchivedParam === 'true' ? { isArchived: true } : { isArchived: false };
@@ -182,12 +192,15 @@ export async function POST(req: Request) {
     }
 
     const todayStr = getKSTDateString();
+    const orderDateRaw = String(body.orderDate || '').trim();
+    const orderDate =
+      /^\d{4}-\d{2}-\d{2}$/.test(orderDateRaw) ? orderDateRaw : todayStr;
 
     const result = await prisma.$transaction(async (tx) => {
       const newBatch = await tx.businessCardOrderBatch.create({
         data: {
           id: batchId,
-          orderDate: todayStr,
+          orderDate,
           totalCount: targetRequestIds.length,
           deptHeadGroup: deptHeadGroup || '전사종합',
           status: '발주완료',

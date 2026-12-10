@@ -10,16 +10,26 @@ export function emailLocalPart(email: string | null | undefined): string {
   return cleaned || 'unknown';
 }
 
+export type BcPostNumberKind = 'personal' | 'dept';
+
 /**
  * 신청 관리번호 일련 추출
- * - 신규: BC-YYYYMMDD-NN (발주 PO-BC-YYYYMMDD-NN 와 동일, PO- 제외)
+ * - 부서: BC-D-YYYYMMDD-NN
+ * - 개인/대행: BC-YYYYMMDD-NN (발주 PO-BC-YYYYMMDD-NN 와 동일, PO- 제외)
  * - 레거시: BC-YYYY-NNNN / BC-YYYY-NNNN-local
  */
 export function parseBcSerial(postNumber: string | null | undefined): number {
   const s = String(postNumber || '').trim();
   if (!s.startsWith('BC-')) return 0;
 
-  // 신규: BC-20261007-01
+  // 부서: BC-D-20261209-02
+  const deptMatch = s.match(/^BC-D-(\d{8})-(\d+)$/i);
+  if (deptMatch) {
+    const n = parseInt(deptMatch[2], 10);
+    return Number.isFinite(n) ? n : 0;
+  }
+
+  // 개인: BC-20261007-01
   const dayMatch = s.match(/^BC-(\d{8})-(\d+)$/);
   if (dayMatch) {
     const n = parseInt(dayMatch[2], 10);
@@ -34,15 +44,15 @@ export function parseBcSerial(postNumber: string | null | undefined): number {
 }
 
 /**
- * 예: BC-20261007-01
- * 발주 묶음 `PO-BC-20261007-01` 과 날짜·순서 규칙 동일 (PO- 접두만 없음).
- * 기존 `BC-YYYY-NNNN-local` 번호는 그대로 두고, 신규 건만 이 형식.
+ * 예: BC-20261007-01 (personal) · BC-D-20261209-02 (dept)
+ * 기존 번호는 그대로 두고, 신규 건만 해당 형식.
  */
 export async function nextBusinessCardPostNumber(
-  _applicantEmail?: string | null | undefined
+  _applicantEmail?: string | null | undefined,
+  kind: BcPostNumberKind = 'personal'
 ) {
   const dayKey = getKSTDateString().replace(/-/g, '');
-  const prefix = `BC-${dayKey}-`;
+  const prefix = kind === 'dept' ? `BC-D-${dayKey}-` : `BC-${dayKey}-`;
   const rows = await prisma.businessCardRequest.findMany({
     where: { postNumber: { startsWith: prefix } },
     select: { postNumber: true },

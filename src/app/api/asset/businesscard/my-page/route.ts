@@ -88,6 +88,88 @@ function canSelfCancel(status: string | null | undefined) {
   return s === '대기중' || s === '반려';
 }
 
+function pickShipping(body: Record<string, unknown>) {
+  const receiverName = String(body.receiverName ?? '').trim().slice(0, 100) || null;
+  const receiverPhone = String(body.receiverPhone ?? '').trim().slice(0, 40) || null;
+  const zip = String(body.shippingZipCode ?? '').trim().slice(0, 20) || null;
+  const road = String(body.shippingAddressRoad ?? '').trim().slice(0, 300) || null;
+  const detail = String(body.shippingAddressDetail ?? '').trim().slice(0, 200) || null;
+  return {
+    receiverName,
+    receiverPhone,
+    shippingZipCode: zip,
+    shippingAddressRoad: road,
+    shippingAddressDetail: detail,
+  };
+}
+
+async function setShippingFields(
+  id: string,
+  ship: {
+    receiverName: string | null;
+    receiverPhone: string | null;
+    shippingZipCode: string | null;
+    shippingAddressRoad: string | null;
+    shippingAddressDetail: string | null;
+  }
+) {
+  await prisma.$executeRawUnsafe(
+    `UPDATE "BusinessCardRequest"
+     SET "receiverName" = $1,
+         "receiverPhone" = $2,
+         "shippingZipCode" = $3,
+         "shippingAddressRoad" = $4,
+         "shippingAddressDetail" = $5
+     WHERE id = $6`,
+    ship.receiverName,
+    ship.receiverPhone,
+    ship.shippingZipCode,
+    ship.shippingAddressRoad,
+    ship.shippingAddressDetail,
+    id
+  );
+}
+
+async function loadShippingFields(ids: string[]) {
+  const map = new Map<
+    string,
+    {
+      receiverName: string | null;
+      receiverPhone: string | null;
+      shippingZipCode: string | null;
+      shippingAddressRoad: string | null;
+      shippingAddressDetail: string | null;
+    }
+  >();
+  if (ids.length === 0) return map;
+  const placeholders = ids.map((_, i) => `$${i + 1}`).join(', ');
+  const rows = await prisma.$queryRawUnsafe<
+    Array<{
+      id: string;
+      receiverName: string | null;
+      receiverPhone: string | null;
+      shippingZipCode: string | null;
+      shippingAddressRoad: string | null;
+      shippingAddressDetail: string | null;
+    }>
+  >(
+    `SELECT id, "receiverName", "receiverPhone",
+            "shippingZipCode", "shippingAddressRoad", "shippingAddressDetail"
+     FROM "BusinessCardRequest" WHERE id IN (${placeholders})`,
+    ...ids
+  );
+  for (const r of rows) {
+    map.set(r.id, {
+      receiverName: r.receiverName,
+      receiverPhone: r.receiverPhone,
+      shippingZipCode: r.shippingZipCode,
+      shippingAddressRoad: r.shippingAddressRoad,
+      shippingAddressDetail: r.shippingAddressDetail,
+    });
+  }
+  return map;
+}
+
 /** 본인 명함 신청 이력 — Access */
 export async function GET() {
   try {
@@ -198,6 +280,8 @@ export async function GET() {
       }
     }
 
+    const shippingById = await loadShippingFields(myRequests.map((r) => r.id));
+
     return NextResponse.json(
       myRequests.map((r) => {
         const proofFileName = (r as any).proofFileName as string | null;
@@ -206,10 +290,16 @@ export async function GET() {
           | string
           | null;
         const batchId = String((r as any).orderGroupId || '').trim();
+        const ship = shippingById.get(r.id);
         return {
           ...r,
           applicantType: r.applicantType || '본인',
           applicantName: r.applicantName || null,
+          receiverName: ship?.receiverName || null,
+          receiverPhone: ship?.receiverPhone || null,
+          shippingZipCode: ship?.shippingZipCode || null,
+          shippingAddressRoad: ship?.shippingAddressRoad || null,
+          shippingAddressDetail: ship?.shippingAddressDetail || null,
           hasProof: Boolean(proofFileName),
           hasMailReview: Boolean(proofMailReviewedAt),
           proofConfirmed: Boolean((r as any).proofConfirmedAt),
@@ -239,6 +329,7 @@ export async function POST(req: Request) {
     const body = await req.json().catch(() => ({}));
     const id = body?.id ? String(body.id) : '';
     const writable = pickWritable(body as Record<string, unknown>);
+    const shipping = pickShipping(body as Record<string, unknown>);
     const unitId = await resolveUnitId(body as Record<string, unknown>);
 
     if (id) {
@@ -261,7 +352,8 @@ export async function POST(req: Request) {
           adminStatus: '대기중',
         } as any,
       });
-      return NextResponse.json(updatedRequest);
+      await setShippingFields(id, shipping);
+      return NextResponse.json({ ...updatedRequest, ...shipping });
     }
 
     const todayStr = getKSTDateString();
@@ -282,8 +374,9 @@ export async function POST(req: Request) {
         applicantEmail: emailRaw,
       } as any,
     });
+    await setShippingFields(newRequest.id, shipping);
 
-    return NextResponse.json(newRequest);
+    return NextResponse.json({ ...newRequest, ...shipping });
   } catch (error: any) {
     const authRes = authErrorToResponse(error);
     if (authRes.status !== 500) return authRes;
@@ -349,6 +442,7 @@ export async function PUT(req: Request) {
     }
 
     const writable = pickWritable(body as Record<string, unknown>);
+    const shipping = pickShipping(body as Record<string, unknown>);
     const unitId = await resolveUnitId(body as Record<string, unknown>);
     const updatedRequest = await prisma.businessCardRequest.update({
       where: { id },
@@ -358,8 +452,9 @@ export async function PUT(req: Request) {
         adminStatus: '대기중',
       } as any,
     });
+    await setShippingFields(id, shipping);
 
-    return NextResponse.json(updatedRequest);
+    return NextResponse.json({ ...updatedRequest, ...shipping });
   } catch (error: any) {
     const authRes = authErrorToResponse(error);
     if (authRes.status !== 500) return authRes;

@@ -10,9 +10,10 @@ import {
   useInterfaceStepTabs,
 } from '@/lib/interface-step-tabs';
 import { stripBusinessCardEnPlus } from '@/lib/businesscard-phone';
-import { writeBusinessCardOrderExcelBuffer } from '@/lib/businesscard-order-excel';
+import { writeBusinessCardArchiveOrderExcelBuffer } from '@/lib/businesscard-order-excel';
 import { collectDescendantUnitNames, rowMatchesOrgUnit } from '@/lib/org-unit-match';
 import WindowedPagination from '@/components/common/WindowedPagination';
+import DeptAssigneeLine, { useDeptAssignees } from '@/components/common/DeptAssigneeLine';
 
 const MENU_PATH = '/asset/businesscard/master/archive';
 const DISABLED_ACTION_BTN =
@@ -235,6 +236,7 @@ export default function BusinessCardArchivePanel() {
     () => resolveInterfaceEditState(currentUser, interfaceConfig).isEditor,
     [currentUser, interfaceConfig]
   );
+  const { editorNames } = useDeptAssignees(MENU_PATH);
   const isLV1 = useMemo(() => {
     if (!currentUser) return false;
     const roles = Array.isArray(currentUser.roles) ? currentUser.roles : [currentUser.role];
@@ -486,9 +488,8 @@ export default function BusinessCardArchivePanel() {
     const items = targets.flatMap((batch) => batch.displayItems || batch.items || []);
     if (items.length === 0) return alert('내려받을 내역이 없습니다.');
     try {
-      const buffer = await writeBusinessCardOrderExcelBuffer(items, {
-        sheetName: '명함발주서',
-      });
+      // 시트1 일반제작(my-page·관리자대행) / 시트2 부서제작(배송주소) — 시안디자인 시트 없음
+      const buffer = await writeBusinessCardArchiveOrderExcelBuffer(items);
       const blob = new Blob([buffer], {
         type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       });
@@ -743,9 +744,10 @@ export default function BusinessCardArchivePanel() {
 
       <div className={`bg-white border border-indigo-200 rounded-lg shadow-sm ${orgMenuOpen ? 'overflow-visible' : 'overflow-hidden'}`}>
         <div className={`p-4 px-6 bg-indigo-50 border-b border-indigo-200 flex flex-wrap items-center justify-between gap-4 relative ${orgMenuOpen ? 'z-[80] overflow-visible' : ''}`}>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap min-w-0">
             <div className="w-2.5 h-2.5 rounded-full bg-indigo-600 shrink-0" />
             <h2 className="text-sm font-medium text-slate-800 tracking-tight">명세대조 완료 보관함 대장</h2>
+            <DeptAssigneeLine editorNames={editorNames} />
             <span className="text-[11px] font-medium bg-indigo-200/80 text-indigo-800 px-2 py-0.5 rounded-md">{processedBatches.length}건</span>
           </div>
           <div className={`flex items-center gap-2 flex-wrap ml-auto ${orgMenuOpen ? 'relative z-[90] overflow-visible' : ''}`}>

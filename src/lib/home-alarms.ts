@@ -722,7 +722,7 @@ export async function buildHomeAlarms(user: SessionUser): Promise<HomeAlarm[]> {
       });
     })(),
     (async () => {
-      // my-page 「수령대기」(사무실 도착·찾아가기)만 — 「발주전송」(발주완료)은 제외
+      // my-page 「수령대기」(사무실 도착·찾아가기)만 — 발주완료(외주 발주확정) 단계는 제외
       const rows = await prisma.businessCardRequest.findMany({
         where: {
           isArchived: false,

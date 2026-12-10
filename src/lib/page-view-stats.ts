@@ -44,6 +44,7 @@ export const KNOWN_APP_PATHS: { path: string; step1: string; step2: string; step
   { path: '/equipment/it/master/requests', step1: '경영·업무자산', step2: 'IT·업무자산', step3: '마스터', step4: '의견/요청' },
   { path: '/equipment/it/master/archive', step1: '경영·업무자산', step2: 'IT·업무자산', step3: '마스터', step4: '종료 아카이브' },
   { path: '/asset/businesscard/my-page', step1: '경영·업무자산', step2: '명함', step3: '사용자', step4: '명함 신청' },
+  { path: '/asset/businesscard/dept', step1: '경영·업무자산', step2: '명함', step3: '부서', step4: '부서용 명함 신청' },
   { path: '/asset/businesscard/master/requests', step1: '경영·업무자산', step2: '명함', step3: '마스터', step4: '신청현황' },
   { path: '/asset/businesscard/master/order', step1: '경영·업무자산', step2: '명함', step3: '마스터', step4: '발주·검수' },
   { path: '/asset/businesscard/master/archive', step1: '경영·업무자산', step2: '명함', step3: '마스터', step4: '검수완료 보관함' },

@@ -19,6 +19,14 @@ export function middleware(request: NextRequest) {
     }
   }
 
+  // 명함 시안(proof) — public URL 직접 접근 차단 (API /api/asset/businesscard/proof 만 허용)
+  if (
+    pathname.startsWith('/uploads/businesscard-proof') ||
+    pathname.startsWith('/uploads/businesscard-proof/')
+  ) {
+    return new NextResponse('Not Found', { status: 404 });
+  }
+
   // 1. 로그인·API·정적 자원·공개 경로는 인증 검사 제외
   if (
     pathname.startsWith('/login') ||

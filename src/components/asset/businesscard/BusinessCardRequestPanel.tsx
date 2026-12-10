@@ -17,6 +17,7 @@ import { formatBusinessCardAdminStatusLabel } from '@/lib/businesscard-status';
 import { formatCompanyAddressKo } from '@/lib/businesscard-seed-addresses';
 import { rowMatchesOrgUnit } from '@/lib/org-unit-match';
 import WindowedPagination from '@/components/common/WindowedPagination';
+import DeptAssigneeLine, { useDeptAssignees } from '@/components/common/DeptAssigneeLine';
 
 const MENU_PATH = '/asset/businesscard/master/requests';
 const DISABLED_ACTION_BTN =
@@ -202,6 +203,9 @@ export default function BusinessCardRequestPanel() {
     null
   );
   const actionMenuRef = useRef<HTMLDivElement | null>(null);
+  /** 사용안내 팝오버 */
+  const [guideOpen, setGuideOpen] = useState(false);
+  const guideRef = useRef<HTMLDivElement | null>(null);
 
   const [isAddressModalOpen, setIsAddressModalOpen] = useState(false);
   const [addresses, setAddresses] = useState<AddressMaster[]>([]); 
@@ -226,10 +230,30 @@ export default function BusinessCardRequestPanel() {
     () => resolveInterfaceEditState(currentUser, interfaceConfig).isEditor,
     [currentUser, interfaceConfig]
   );
+  const { editorNames } = useDeptAssignees(MENU_PATH);
   /** 신청 영구삭제(LV_1) — 시스템 역할만 (메뉴 Master 제외) */
   const isLV1 = useMemo(() => isSystemLv1User(currentUser), [currentUser]);
   const alertNoEditPermission = () => alert('편집 권한이 없습니다.');
   const [deletingBulk, setDeletingBulk] = useState(false);
+  /** 명함 my-page와 동일: 직책 '팀원' / 직급 '원장'·'부원장' 숨김 */
+  const visibleDuties = useMemo(
+    () =>
+      duties.filter((d) => {
+        const label = String(d.label || '').trim();
+        if (label === '팀원') return false;
+        return true;
+      }),
+    [duties]
+  );
+  const visibleGrades = useMemo(
+    () =>
+      grades.filter((g) => {
+        const label = String(g.label || '').trim();
+        if (label === '원장' || label === '부원장') return false;
+        return true;
+      }),
+    [grades]
+  );
 
   const fetchAddresses = async () => {
     try {
@@ -419,7 +443,10 @@ export default function BusinessCardRequestPanel() {
 
       if (reqRes && reqRes.ok) {
         const data = await reqRes.json();
-        const list = Array.isArray(data) ? data : [];
+        // 부서용은 master/order 전용 — requests 목록에서 제외
+        const list = (Array.isArray(data) ? data : []).filter(
+          (r: any) => String(r.applicantType || '').trim() !== '부서'
+        );
         const orphans = list.filter((r: any) => r.adminStatus === '발주완료' && !r.orderGroupId);
         if (canHealOrphans && orphans.length > 0) {
           await Promise.all(
@@ -564,6 +591,24 @@ export default function BusinessCardRequestPanel() {
   useEffect(() => {
     setActionMenu(null);
   }, [currentPage]);
+
+  useEffect(() => {
+    if (!guideOpen) return;
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node | null;
+      if (guideRef.current?.contains(t)) return;
+      setGuideOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setGuideOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [guideOpen]);
 
   const openActionMenu = (e: React.MouseEvent<HTMLButtonElement>, id: string) => {
     if (!canEditMaster) return alertNoEditPermission();
@@ -1147,18 +1192,67 @@ export default function BusinessCardRequestPanel() {
   </p>
 </div>
 
-      <div className="bg-amber-50 border border-amber-200 rounded-xl p-3.5 text-[10px] text-amber-800 font-medium leading-relaxed mb-2">
-        💡{' '}
-        <span className="font-medium text-slate-900">발주 전</span>
-        {' : '}
-        <span className="font-medium">[신청검토/개별발주]</span> 원문검토 후 개별발주 또는{' '}
-        <span className="font-medium">[묶음취합]</span> 이동{' '}
-        <b className="font-medium text-amber-600">→</b>{' '}
-        <span className="font-medium">[묶음취합대기]</span> 선택·묶음발주 후 외주발주 탭으로 이관
-      </div>
-
       {/* 신청검수 / 묶음발주대기 서류철 + 설정 칩 */}
-      <div className="w-full">
+      <div className="w-full space-y-2">
+        <div className="flex justify-end relative z-[60]" ref={guideRef}>
+          <button
+            type="button"
+            aria-expanded={guideOpen}
+            aria-haspopup="dialog"
+            onClick={() => setGuideOpen((v) => !v)}
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium border shadow-sm transition-colors whitespace-nowrap ${
+              guideOpen
+                ? 'bg-amber-100 border-amber-300 text-amber-900'
+                : 'bg-white border-slate-200 text-slate-700 hover:bg-amber-50 hover:border-amber-200 hover:text-amber-900'
+            }`}
+          >
+            <span aria-hidden>💡</span>
+            사용안내
+          </button>
+          {guideOpen ? (
+            <div
+              role="dialog"
+              aria-label="신청현황 사용안내"
+              className="absolute right-0 top-full mt-1.5 z-50 w-[min(26rem,calc(100vw-2rem))] max-h-[min(70vh,32rem)] overflow-y-auto rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-[11px] font-medium text-amber-900 leading-relaxed shadow-lg"
+            >
+              <p className="text-[10px] font-black text-amber-800 mb-1.5 tracking-tight">
+                신청현황 · 사용방법
+              </p>
+              <div className="space-y-3 text-amber-900/95">
+                <ol className="list-decimal pl-3.5 space-y-1.5">
+                  <li>
+                    <span className="font-black">[신청검토/개별발주]</span>에서 원문을 검토합니다.
+                  </li>
+                  <li>
+                    원문 검토 후 <span className="font-black">[개별발주]</span> 처리시 발주진행 보드로
+                    이관됩니다.
+                  </li>
+                  <li>
+                    원문 검토 후 <span className="font-black">[묶음취합]</span> 묶음취합대기로 이관 후
+                    대기됩니다.
+                  </li>
+                  <li>
+                    <span className="font-black">[묶음취합대기]</span>에서 건을 선택·묶음발주하면 하나의
+                    발주서로 작성되어 발주진행 보드로 이관됩니다.
+                  </li>
+                </ol>
+                <div className="border-t border-amber-200/80 pt-2.5 space-y-1.5">
+                  <p className="text-[10px] font-black text-amber-800 tracking-tight">*공정상태</p>
+                  <ol className="list-decimal pl-3.5 space-y-1">
+                    <li>
+                      <span className="font-black">신청검토</span>: 대기중 · 원문 검수 중 상태
+                    </li>
+                    <li>
+                      <span className="font-black">묶음취합대기</span>: 원문검수 완료 · 묶음발주 전 대기
+                      상태
+                    </li>
+                  </ol>
+                </div>
+              </div>
+            </div>
+          ) : null}
+        </div>
+
         <div className="flex flex-wrap items-end gap-1 border-b border-slate-200">
           <div
             className="flex flex-wrap items-end gap-1 min-w-0"
@@ -1311,6 +1405,7 @@ export default function BusinessCardRequestPanel() {
                 ? '묶음취합대기 서류철 (접수완료 · 묶음발주)'
                 : '신청검토/개별발주 서류철 (원문검토 · 개별/묶음 이동)'}
             </h2>
+            <DeptAssigneeLine editorNames={editorNames} />
             <span className="text-[11px] font-medium bg-slate-300/80 text-slate-700 px-2 py-0.5 rounded-md">{filteredRequests.length}건</span>
             {selectedIds.size > 0 && (
               <span className="text-[10px] font-medium text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded-md border border-indigo-200">
@@ -1424,6 +1519,7 @@ export default function BusinessCardRequestPanel() {
                 title={!canEditMaster ? '편집 권한 필요' : undefined}
                 onClick={() => {
                   if (!canEditMaster) return alertNoEditPermission();
+                  void fetchSheetsPerPack();
                   setIsAdminApplyOpen(true);
                 }}
                 className={`h-7 px-3 rounded-lg text-[10px] font-medium shadow-sm transition-all whitespace-nowrap leading-none ${
@@ -1574,6 +1670,10 @@ export default function BusinessCardRequestPanel() {
                         {row.applicantType === '관리자대행' ? (
                           <span className="text-[10px] font-medium whitespace-nowrap text-indigo-700" title={row.applicantName || ''}>
                             대행
+                          </span>
+                        ) : row.applicantType === '부서' ? (
+                          <span className="text-[10px] font-medium whitespace-nowrap text-violet-700" title={row.applicantName || ''}>
+                            부서
                           </span>
                         ) : (
                           <span className="text-[10px] font-medium whitespace-nowrap text-slate-600">
@@ -2009,16 +2109,16 @@ export default function BusinessCardRequestPanel() {
                       {!titleInMaster && preview.title ? (
                         <option value={preview.title}>{preview.title} (현재값)</option>
                       ) : null}
-                      {duties.length > 0 && (
+                      {visibleDuties.length > 0 && (
                         <optgroup label="직책">
-                          {duties.map((d) => (
+                          {visibleDuties.map((d) => (
                             <option key={`duty-${d.id}`} value={d.label}>{d.label}</option>
                           ))}
                         </optgroup>
                       )}
-                      {grades.length > 0 && (
+                      {visibleGrades.length > 0 && (
                         <optgroup label="직급 (직책 없을 때)">
-                          {grades.map((g) => (
+                          {visibleGrades.map((g) => (
                             <option key={`grade-${g.id}`} value={g.label}>{g.label}</option>
                           ))}
                         </optgroup>
@@ -2511,8 +2611,8 @@ export default function BusinessCardRequestPanel() {
         onClose={() => setIsAdminApplyOpen(false)}
         onSaved={fetchRequests}
         units={units}
-        duties={duties}
-        grades={grades}
+        duties={visibleDuties}
+        grades={visibleGrades}
         addresses={addresses}
         qualifications={qualifications}
         sheetsPerPack={sheetsPerPack}

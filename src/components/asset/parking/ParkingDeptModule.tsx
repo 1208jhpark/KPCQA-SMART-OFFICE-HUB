@@ -45,7 +45,7 @@ function ParkingGroupwareShortcut({
   return (
     <span className={`inline-flex items-center flex-wrap gap-1 ${className}`}>
       <span className="text-[11px] font-medium text-amber-800">
-        💡 종일권은 수령 전 그룹웨어 결재가 필수입니다.
+        💡 종일권은 신청 전 그룹웨어 결재가 필수입니다.
       </span>
       <a
         href={url}
@@ -309,7 +309,7 @@ export default function ParkingDeptModule() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           useDate,
-          category: category.trim(),
+          category: normalizeParkingCategory(category),
           quantity: qty,
           payee: payee.trim(),
           purpose: resolvedPurpose,
@@ -385,7 +385,7 @@ export default function ParkingDeptModule() {
         body: JSON.stringify({
           id: item.id,
           useDate: draft.useDate,
-          category: draft.category.trim(),
+          category: normalizeParkingCategory(draft.category),
           quantity: qty,
           payee: draft.payee.trim(),
           purpose: purposeValue,
@@ -488,7 +488,7 @@ export default function ParkingDeptModule() {
               </option>
               {PARKING_CATEGORY_OPTIONS.map((opt) => (
                 <option key={opt} value={opt}>
-                  {opt}
+                  {opt === '종일' ? '종일(사전결제필요)' : opt}
                 </option>
               ))}
             </select>

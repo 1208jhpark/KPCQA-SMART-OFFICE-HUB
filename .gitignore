@@ -13,3 +13,6 @@ build
 
 server.js
 certificates
+
+# 명함 시안 등 비공개 업로드 (public 밖 · API로만 제공)
+/storage/

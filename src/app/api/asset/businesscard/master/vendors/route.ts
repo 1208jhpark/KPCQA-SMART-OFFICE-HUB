@@ -6,6 +6,7 @@ export const dynamic = 'force-dynamic';
 
 const MENU_PATH = '/asset/businesscard/master/order';
 const READ_PATHS = [
+  '/asset/businesscard/dept',
   '/asset/businesscard/master/order',
   '/asset/businesscard/master/requests',
   '/asset/businesscard/master/archive',

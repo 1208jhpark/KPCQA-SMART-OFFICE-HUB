@@ -948,7 +948,7 @@ model ITDeptProgramAccount {
 // 📦 [교정 완료] 명함 신청 및 제작 상태 관리 테이블 스키마
 model BusinessCardRequest {
   id                String                  @id @default(cuid())
-  postNumber        String                  // 관리 번호 (예: BC-20261007-01 · 발주 PO-BC-… 와 동일 규칙)
+  postNumber        String                  // 관리 번호 (개인 BC-YYYYMMDD-NN · 부서 BC-D-YYYYMMDD-NN)
   userEmail         String                  // 신청자 계정
   createdAt         DateTime                @default(now())
   isArchived        Boolean                 @default(false) // 🚀 보관함 숨김 스위치 완벽 장착
@@ -1009,10 +1009,19 @@ model BusinessCardRequest {
   adminModifierName String?   
   adminModifiedAt   DateTime?
 
-  // 신청 주체: 본인(/my-page) | 관리자대행(/requests)
+  // 신청 주체: 본인(/my-page) | 관리자대행(/requests) | 부서(/dept · 외부 심사원 등)
   applicantType     String                  @default("본인")
   applicantName     String?
   applicantEmail    String?
+  /// 부서용 시안 선택 (basic | standard-cert …)
+  designType        String?
+
+  /// 명함 배송지 (인쇄용 addressKo와 별도) — 제작물 receiver/shipping 패턴
+  receiverName            String?
+  receiverPhone           String?
+  shippingZipCode         String?
+  shippingAddressRoad     String?
+  shippingAddressDetail   String?
 
   // ── [7] 시안 파일 · 신청자 확정 ──
   proofFileName       String?

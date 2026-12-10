@@ -26,6 +26,7 @@ const SuppliesMasterRequestModule = dynamic(() => import('../asset/supplies/Mast
  
 // --- [명함 관리] ---
 const BusinessCardMyPage = dynamic(() => import('../asset/businesscard/BusinessCardMyPage').then(m => m.default || m), { loading: ModuleLoader, ssr: false });
+const BusinessCardDeptPage = dynamic(() => import('../asset/businesscard/BusinessCardDeptPage').then(m => m.default || m), { loading: ModuleLoader, ssr: false });
 const BusinessCardRequestPanel = dynamic(() => import('../asset/businesscard/BusinessCardRequestPanel').then(m => m.default || m), { loading: ModuleLoader, ssr: false });
 const BusinessCardOrderPanel = dynamic(() => import('../asset/businesscard/BusinessCardOrderPanel').then(m => m.default || m), { loading: ModuleLoader, ssr: false });
 const BusinessCardArchivePanel = dynamic(() => import('../asset/businesscard/BusinessCardArchivePanel').then(m => m.default || m), { loading: ModuleLoader, ssr: false });
@@ -91,6 +92,7 @@ export const ModuleRegistry: Record<string, React.ComponentType<any>> = {
   
   // [명함 관리 모듈]
   '/asset/businesscard/my-page': BusinessCardMyPage,
+  '/asset/businesscard/dept': BusinessCardDeptPage,
   '/asset/businesscard/master/requests': BusinessCardRequestPanel,
   '/asset/businesscard/master/order': BusinessCardOrderPanel,
   '/asset/businesscard/master/archive': BusinessCardArchivePanel,

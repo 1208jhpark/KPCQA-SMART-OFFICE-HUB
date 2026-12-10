@@ -139,7 +139,9 @@ function pickStatusFields(body: Record<string, unknown>) {
 export async function GET() {
   try {
     await authorizeAnyMenuPaths(READ_PATHS);
+    // 부서용(외부 심사원)은 requests 미포함 — master/order 전용
     const allRequests = await prisma.businessCardRequest.findMany({
+      where: { NOT: { applicantType: '부서' } },
       orderBy: { createdAt: 'desc' },
     });
     const merged = allRequests.map((r) => ({

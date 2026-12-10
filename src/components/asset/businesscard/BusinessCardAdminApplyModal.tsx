@@ -138,6 +138,27 @@ export default function BusinessCardAdminApplyModal({
 }) {
   const [hubUsers, setHubUsers] = useState<HubUser[]>([]);
   const [targetId, setTargetId] = useState('');
+  /** 명함 my-page와 동일: 직책 '팀원' / 직급 '원장'·'부원장' 숨김 */
+  const visibleDuties = useMemo(
+    () =>
+      duties.filter((d) => {
+        const label = String(d.label || '').trim();
+        const code = String((d as { code?: string }).code || '').trim().toUpperCase();
+        if (label === '팀원') return false;
+        if (code === 'DUTY_MEMBER') return false;
+        return true;
+      }),
+    [duties]
+  );
+  const visibleGrades = useMemo(
+    () =>
+      grades.filter((g) => {
+        const label = String(g.label || '').trim();
+        if (label === '원장' || label === '부원장') return false;
+        return true;
+      }),
+    [grades]
+  );
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState(() => emptyForm(addresses[0]));
 
@@ -490,16 +511,16 @@ export default function BusinessCardAdminApplyModal({
                 <label className="block text-[10px] font-black text-blue-600 mb-1">직책 / 직급 *</label>
                 <select required value={roleSelectValue} onChange={(e) => handleRoleSelect(e.target.value)} className={syncedFieldCls}>
                   <option value="">선택</option>
-                  {duties.length > 0 && (
+                  {visibleDuties.length > 0 && (
                     <optgroup label="직책">
-                      {duties.map((d) => (
+                      {visibleDuties.map((d) => (
                         <option key={`duty-${d.id}`} value={d.label}>{d.label}</option>
                       ))}
                     </optgroup>
                   )}
-                  {grades.length > 0 && (
+                  {visibleGrades.length > 0 && (
                     <optgroup label="직급 (직책 없을 때)">
-                      {grades.map((g) => (
+                      {visibleGrades.map((g) => (
                         <option key={`grade-${g.id}`} value={g.label}>{g.label}</option>
                       ))}
                     </optgroup>

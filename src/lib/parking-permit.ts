@@ -7,10 +7,16 @@ export const PARKING_CATEGORY_OPTIONS = [
 
 export type ParkingCategory = (typeof PARKING_CATEGORY_OPTIONS)[number];
 
-/** 구 표기 `종일(결재필요)` → `종일` */
+/** UI 표기 `종일(사전결제필요)` 등 → 저장값 `종일` */
 export function normalizeParkingCategory(raw: unknown): string {
   const value = String(raw || '').trim();
-  if (value === '종일(결재필요)') return '종일';
+  if (
+    value === '종일(결재필요)' ||
+    value === '종일(사전결제필요)' ||
+    value.startsWith('종일(')
+  ) {
+    return '종일';
+  }
   return value;
 }
 

@@ -7,6 +7,7 @@ import {
   PARKING_PURPOSE_CUSTOM,
   PARKING_PURPOSE_OPTIONS,
   isParkingAllDayCategory,
+  normalizeParkingCategory,
   parkingProxyReceiveLabel,
 } from '@/lib/parking-permit';
 
@@ -211,7 +212,7 @@ export default function ParkingOnsiteModule() {
           unitId,
           userId: member.id,
           useDate,
-          category: category.trim(),
+          category: normalizeParkingCategory(category),
           quantity: Math.max(1, Math.round(Number(quantity) || 1)),
           payee: payee.trim(),
           purpose: resolvedPurpose,
@@ -555,7 +556,7 @@ export default function ParkingOnsiteModule() {
                 <option value="">선택</option>
                 {PARKING_CATEGORY_OPTIONS.map((opt) => (
                   <option key={opt} value={opt}>
-                    {opt}
+                    {opt === '종일' ? '종일(사전결제필요)' : opt}
                   </option>
                 ))}
               </select>

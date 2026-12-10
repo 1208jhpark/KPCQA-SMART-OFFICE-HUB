@@ -13,10 +13,10 @@ export function formatBusinessCardAdminStatusLabel(status: string | null | undef
 /**
  * 신청자(my-page)용 공정상태 라벨
  * - 대기중 → 신청대기 (신청자 관점; 마스터는 신청검수)
- * - 접수완료 → 발주대기
+ * - 접수완료 → 발주대기 (묶음취합·order 이관 대기)
+ * - 발주완료 + 시안 미준비(시안확인대기) → 발주대기
  * - 발주완료 + 시안 업로드·또는 메일확인요청·미확정 → 시안 검수요청
- * - 발주완료 + 시안확정 후·외주 발주확정(dispatched) 전 → 발주대기
- * - 발주완료 + 외주 발주확정 후 → 발주전송
+ * - 발주완료 + 시안확정 이후 → 발주완료 (외주 발주확정 포함)
  * - 수령완료 → 수령대기 (사무실 도착 후 찾아가기)
  * - 지급완료 → 수령완료 (관리자 지급 = 사용자 수령)
  */
@@ -26,7 +26,7 @@ export function formatBusinessCardUserStatusLabel(
     hasProof?: boolean;
     hasMailReview?: boolean;
     proofConfirmed?: boolean;
-    /** 묶음 발주확정일(dispatchedDate) 존재 여부 */
+    /** 묶음 발주확정일(dispatchedDate) 존재 여부 — 호환용(라벨 분기에는 미사용) */
     dispatched?: boolean;
   }
 ): string {
@@ -36,9 +36,11 @@ export function formatBusinessCardUserStatusLabel(
   if (s === '발주완료') {
     const ready = Boolean(opts?.hasProof || opts?.hasMailReview);
     const confirmed = Boolean(opts?.proofConfirmed);
-    if (ready && !confirmed) return '시안 검수요청';
-    if (!opts?.dispatched) return '발주대기';
-    return '발주전송';
+    // order 유입 후 시안 미도착(시안확인대기)
+    if (!ready) return '발주대기';
+    if (!confirmed) return '시안 검수요청';
+    // 시안확정 이후 = 발주완료 (사용안내 6단계와 동일)
+    return '발주완료';
   }
   if (s === '수령완료') return '수령대기';
   if (s === '지급완료') return '수령완료';
