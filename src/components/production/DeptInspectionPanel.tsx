@@ -290,6 +290,9 @@ export default function DeptInspectionPanel() {
     null
   );
   const actionMenuRef = useRef<HTMLDivElement | null>(null);
+  /** 사용안내 팝오버 (dept-master/order · businesscard/my-page 동일 스타일) */
+  const [guideOpen, setGuideOpen] = useState(false);
+  const guideRef = useRef<HTMLDivElement | null>(null);
   const [fileBundleBusyId, setFileBundleBusyId] = useState<string | null>(null);
 
   /** 원문검수 공정 액션: 메뉴 Access면 처리 가능 (Edit 미사용) */
@@ -488,6 +491,24 @@ export default function DeptInspectionPanel() {
       window.removeEventListener('resize', onWin);
     };
   }, [actionMenu]);
+
+  useEffect(() => {
+    if (!guideOpen) return;
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node | null;
+      if (guideRef.current?.contains(t)) return;
+      setGuideOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setGuideOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [guideOpen]);
 
   useEffect(() => {
     setActionMenu(null);
@@ -1342,15 +1363,71 @@ export default function DeptInspectionPanel() {
   return (
     <>
       <div className="w-full space-y-3">
-        <div className="bg-amber-50 border border-amber-200 rounded-xl p-3.5 text-[10px] text-amber-800 font-medium leading-relaxed">
-          💡{' '}
-          <span className="font-medium text-slate-900">[발주 중]</span>
-          {' : '}
-          발주서(+제본 PDF 별첨) {' '}
-          <b className="font-medium text-amber-600">→</b> 그룹웨어 메일 전송{' '}
-          <b className="font-medium text-amber-600">→</b> 발주확정 클릭{' '}
-          <b className="font-medium text-amber-600">→</b> 물품수령검수 클릭 {' '}
-          <b className="font-medium text-amber-600">→</b> 명세대조 이동 처리(이동시 관리자와 정보 공유됨)
+        <div className="flex justify-end relative z-[60]" ref={guideRef}>
+          <button
+            type="button"
+            aria-expanded={guideOpen}
+            aria-haspopup="dialog"
+            onClick={() => setGuideOpen((v) => !v)}
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium border shadow-sm transition-colors whitespace-nowrap ${
+              guideOpen
+                ? 'bg-amber-100 border-amber-300 text-amber-900'
+                : 'bg-white border-slate-200 text-slate-700 hover:bg-amber-50 hover:border-amber-200 hover:text-amber-900'
+            }`}
+          >
+            <span aria-hidden>💡</span>
+            사용안내
+          </button>
+          {guideOpen ? (
+            <div
+              role="dialog"
+              aria-label="발주/수령검수 사용안내"
+              className="absolute right-0 top-full mt-1.5 z-50 w-[min(26rem,calc(100vw-2rem))] max-h-[min(70vh,32rem)] overflow-y-auto rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-[11px] font-medium text-amber-900 leading-relaxed shadow-lg"
+            >
+              <p className="text-[10px] font-black text-amber-800 mb-1.5 tracking-tight">
+                발주/수령검수 · 사용방법
+              </p>
+              <p className="text-[11px] font-medium text-amber-900/95 mb-2.5">
+                각 부서의 발주 담당자가 진행합니다.
+              </p>
+              <div className="space-y-3 text-amber-900/95">
+                <div className="border-t border-amber-200/80 pt-2.5 space-y-1.5">
+                  <p className="font-black text-amber-900">[발주 중]</p>
+                  <ol className="list-decimal pl-3.5 space-y-1.5">
+                    <li>
+                      <span className="font-black">발주서</span>(+제본 PDF 별첨)를 다운로드합니다.
+                    </li>
+                    <li>그룹웨어 메일을 전송합니다.</li>
+                    <li>
+                      <span className="font-black">[발주확정]</span>을 클릭합니다.
+                    </li>
+                    <li>
+                      <span className="font-black">[물품수령검수]</span>를 클릭합니다.
+                    </li>
+                    <li>
+                      <span className="font-black">[명세대조 이동]</span> 처리합니다. (이동 시
+                      관리자와 정보 공유됨)
+                    </li>
+                  </ol>
+                </div>
+                <div className="border-t border-amber-200/80 pt-2.5 space-y-1.5">
+                  <p className="text-[10px] font-black text-amber-800 tracking-tight">*공정상태</p>
+                  <ul className="space-y-1 pl-0 list-none">
+                    <li>
+                      <span className="font-black">발주대기</span>: 묶음 편성 후 발주확정 전 상태
+                    </li>
+                    <li>
+                      <span className="font-black">발주완료</span>: 발주확정 후 수령 전 상태
+                    </li>
+                    <li>
+                      <span className="font-black">물품수령완료</span>: 수령검수 완료 · 명세대조 이동
+                      가능
+                    </li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+          ) : null}
         </div>
         <div>
         <div

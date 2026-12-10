@@ -121,6 +121,9 @@ export default function DeptOrderPanel() {
     null
   );
   const actionMenuRef = useRef<HTMLDivElement | null>(null);
+  /** 사용안내 팝오버 (businesscard/my-page 동일 스타일) */
+  const [guideOpen, setGuideOpen] = useState(false);
+  const guideRef = useRef<HTMLDivElement | null>(null);
   const [batchShippingOpen, setBatchShippingOpen] = useState(false);
   const [pendingOrderIds, setPendingOrderIds] = useState<string[]>([]);
   /** 개별발주→배송지 모달만: 닫으면 ACCEPTED를 신청검수(PENDING)로 되돌림 */
@@ -325,6 +328,24 @@ export default function DeptOrderPanel() {
       window.removeEventListener('resize', onWin);
     };
   }, [actionMenu]);
+
+  useEffect(() => {
+    if (!guideOpen) return;
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node | null;
+      if (guideRef.current?.contains(t)) return;
+      setGuideOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setGuideOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [guideOpen]);
 
   useEffect(() => {
     setActionMenu(null);
@@ -740,14 +761,82 @@ export default function DeptOrderPanel() {
     <>
       {/* 단계 전환 + 분류 서류철 — 배너는 dept-master/layout ProductionDeptShell */}
       <div className="w-full space-y-3">
-        <div className="bg-amber-50 border border-amber-200 rounded-xl p-3.5 text-[10px] text-amber-800 font-medium leading-relaxed">
-          💡프로세스
-          <span className="font-medium text-slate-900">[발주전 검수]</span>
-          {' : '}
-          원문검토{' '}
-          <b className="font-medium text-amber-600">→</b>{' '}
-          <span className="font-medium">[개별발주]</span> 진행 또는{' '}
-          <span className="font-medium">[묶음취합]</span> 이동
+        <div className="flex justify-end relative z-[60]" ref={guideRef}>
+          <button
+            type="button"
+            aria-expanded={guideOpen}
+            aria-haspopup="dialog"
+            onClick={() => setGuideOpen((v) => !v)}
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium border shadow-sm transition-colors whitespace-nowrap ${
+              guideOpen
+                ? 'bg-amber-100 border-amber-300 text-amber-900'
+                : 'bg-white border-slate-200 text-slate-700 hover:bg-amber-50 hover:border-amber-200 hover:text-amber-900'
+            }`}
+          >
+            <span aria-hidden>💡</span>
+            사용안내
+          </button>
+          {guideOpen ? (
+            <div
+              role="dialog"
+              aria-label="발주 대장 사용안내"
+              className="absolute right-0 top-full mt-1.5 z-50 w-[min(26rem,calc(100vw-2rem))] max-h-[min(70vh,32rem)] overflow-y-auto rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-[11px] font-medium text-amber-900 leading-relaxed shadow-lg"
+            >
+              <p className="text-[10px] font-black text-amber-800 mb-1.5 tracking-tight">
+                발주 대장 · 사용방법
+              </p>
+              <p className="text-[11px] font-medium text-amber-900/95 mb-2.5">
+                각 부서의 발주 담당자가 진행합니다.
+              </p>
+              <div className="space-y-3 text-amber-900/95">
+                <div className="border-t border-amber-200/80 pt-2.5 space-y-1.5">
+                  <p className="font-black text-amber-900">[신청검토/개별발주] 탭</p>
+                  <ol className="list-decimal pl-3.5 space-y-1.5">
+                    <li>
+                      <span className="font-black">[원문검토 · 수정가능]</span> 클릭하여 제출 원문을
+                      검토합니다.
+                    </li>
+                    <li>
+                      <span className="font-black">[개별발주]</span> 처리 시 발주진행 보드로 이관됩니다.
+                    </li>
+                    <li>
+                      <span className="font-black">[묶음취합]</span>으로 보내면 묶음발주대기로
+                      이관·대기됩니다.
+                    </li>
+                  </ol>
+                </div>
+                <div className="border-t border-amber-200/80 pt-2.5 space-y-1.5">
+                  <p className="font-black text-amber-900">[묶음 취합 대기] 탭</p>
+                  <ol className="list-decimal pl-3.5 space-y-1.5">
+                    <li>
+                      <span className="font-black">[원문검토 · 수정가능]</span> 클릭하여 제출 원문을
+                      검토합니다.
+                    </li>
+                    <li>
+                      목록 체크박스 선택하여{' '}
+                      <span className="font-black">[묶음발주(취합) 이동]</span> 클릭합니다.
+                    </li>
+                    <li>
+                      <span className="font-black">[묶음발주(취합) 이동]</span> 시 하나의 발주서로
+                      발주진행 보드로 이관됩니다.
+                    </li>
+                  </ol>
+                </div>
+                <div className="border-t border-amber-200/80 pt-2.5 space-y-1.5">
+                  <p className="text-[10px] font-black text-amber-800 tracking-tight">*공정상태</p>
+                  <ul className="space-y-1 pl-0 list-none">
+                    <li>
+                      <span className="font-black">신청대기</span>: 나의 신청에서 등록된 목록 / 원문
+                      검수 중 상태
+                    </li>
+                    <li>
+                      <span className="font-black">묶음신청대기</span>: 묶음발주 대기 상태
+                    </li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+          ) : null}
         </div>
 
         {/* 서류철 탭이 아래 표에 붙음 · 신청검수 | 묶음발주대기(분류) */}

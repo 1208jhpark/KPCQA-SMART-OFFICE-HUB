@@ -284,7 +284,7 @@ export default function ServiceLayout({ children }: { children: React.ReactNode 
                   key={l2.id} 
                   href={href} 
                   onClick={(e) => !l2.is_active && handleInactiveClick(e, l2.name)}
-                  className={`soh-gnb-link text-[11px] transition-all relative py-5 uppercase flex items-center gap-1 whitespace-nowrap ${
+                  className={`soh-gnb-link text-[13px] transition-all relative py-5 uppercase flex items-center gap-1 whitespace-nowrap ${
                     !l2.is_active ? 'opacity-20 cursor-not-allowed text-slate-400' :
                     isActive ? 'text-indigo-400 after:absolute after:bottom-0 after:left-0 after:right-0 after:h-0.5 after:bg-indigo-400' : 'text-slate-400 hover:text-slate-200'
                   }`}
@@ -301,7 +301,7 @@ export default function ServiceLayout({ children }: { children: React.ReactNode 
           <button
             type="button"
             onClick={() => setUserMenuOpen((open) => !open)}
-            className="flex items-center gap-2 text-[11px] font-bold text-slate-200 hover:text-white transition-colors"
+            className="flex items-center gap-2 text-[13px] font-bold text-slate-200 hover:text-white transition-colors"
             aria-expanded={userMenuOpen}
             aria-haspopup="menu"
           >
@@ -399,7 +399,7 @@ export default function ServiceLayout({ children }: { children: React.ReactNode 
                   >
                     <div className="flex items-center gap-4">
                       <span className={`text-lg ${isActive ? 'opacity-100' : 'opacity-40'}`}>{l3.icon}</span>
-                      <span className="text-[11px] tracking-tight uppercase">{l3.name}</span>
+                      <span className="text-[13px] tracking-tight uppercase">{l3.name}</span>
                     </div>
                     {!l3.is_active && <span className="px-1.5 py-0.5 bg-red-100 text-red-600 rounded text-[8px] font-medium">OFF</span>}
                   </Link>

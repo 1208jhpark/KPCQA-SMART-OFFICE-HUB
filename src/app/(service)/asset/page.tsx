@@ -557,14 +557,14 @@ const HubCard = ({
       <div className="flex flex-col gap-2 mt-auto">
         <Link
           href={userLink}
-          className={`w-full flex items-center justify-center gap-1.5 py-2.5 rounded-xl font-medium text-[11px] shadow-sm uppercase tracking-wider transition-all active:scale-[0.98] ${c.btnPrimary}`}
+          className={`w-full flex items-center justify-center gap-1.5 py-2.5 rounded-xl font-medium text-[13px] shadow-sm uppercase tracking-wider transition-all active:scale-[0.98] ${c.btnPrimary}`}
         >
           {userButtonLabel}
         </Link>
         {showAdminButton ? (
           <Link
             href={adminLink}
-            className="w-full flex items-center justify-center gap-1.5 py-2.5 rounded-xl font-medium text-[11px] text-slate-200 bg-slate-800 hover:bg-slate-900 border border-slate-700/60 shadow-sm uppercase tracking-wider transition-all active:scale-[0.98]"
+            className="w-full flex items-center justify-center gap-1.5 py-2.5 rounded-xl font-medium text-[13px] text-slate-200 bg-slate-800 hover:bg-slate-900 border border-slate-700/60 shadow-sm uppercase tracking-wider transition-all active:scale-[0.98]"
           >
             관리자 패널 제어 →
           </Link>

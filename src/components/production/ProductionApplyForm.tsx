@@ -27,6 +27,8 @@ import {
   serializeOfficeQuoteLinesToRawText,
   type OfficeQuoteLine,
 } from '@/lib/production-office-statement-match';
+import { DEFAULT_PROD_PRINT_GROUPWARE_URL } from '@/lib/production-print-groupware';
+import { DEFAULT_PROD_GROUPWARE_APPROVAL_URL } from '@/lib/production-groupware-approval';
 
 const MENU_PATH = '/production/custom/my-orders/request';
 
@@ -108,7 +110,6 @@ const buildProductionShippingAddress = (data: {
 const DISABLED_ACTION_BTN =
   'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed opacity-70 shadow-none';
 
-type CustomRequestRow = { id: number; value: string };
 
 // 카테고리 마스터 탭 설정
 const CATEGORIES = [
@@ -1022,7 +1023,6 @@ const formattedValidPeriod = useMemo(() => {
   const [editingGradeValue, setEditingGradeValue] = useState<string>('');
   const [newGradeName, setNewGradeName] = useState('');
 
-  const [customRequests, setCustomRequests] = useState<CustomRequestRow[]>([]);
   const [companyAddresses, setCompanyAddresses] = useState<CompanyAddressRow[]>([]);
   const [selectedCompanyAddressId, setSelectedCompanyAddressId] = useState('');
   const [showCompanyAddrPicker, setShowCompanyAddrPicker] = useState(false);
@@ -1252,24 +1252,16 @@ const formattedValidPeriod = useMemo(() => {
       size: 5,
       cover: 6,
       inner: 7,
-      customRequest: 8,
-      formTitle: 9,
+      formTitle: 8,
     }),
     []
   );
 
-  const customRequestStepNumber = useMemo(() => {
-    if (activeTab === 'SIGN') return 7;
-    if (activeTab === 'JEBON') return jebonFormSteps.customRequest;
-    if (activeTab === 'PRINT') return 4;
-    return 7;
-  }, [activeTab, jebonFormSteps.customRequest]);
-
-  /** 현판·제본·기타제작: 관리용 제목은 추가변수 아래 */
+  /** 현판·제본·기타제작: 관리용 제목 */
   const formTitleStepNumber = useMemo(() => {
-    if (activeTab === 'SIGN') return 8;
+    if (activeTab === 'SIGN') return 7;
     if (activeTab === 'JEBON') return jebonFormSteps.formTitle;
-    if (activeTab === 'PRINT') return 5;
+    if (activeTab === 'PRINT') return 4;
     return null;
   }, [activeTab, jebonFormSteps.formTitle]);
 
@@ -1990,9 +1982,7 @@ if (activeTab === 'SIGN') {
             isCustom: selectedPrintItem.isCustom,
           }
         : null,
-      customRequests: customRequests
-        .filter((req) => req.value.trim() !== '')
-        .map((req) => ({ value: req.value.trim() })),
+      customRequests: [],
     }
   };
 
@@ -2238,8 +2228,8 @@ return (
                     그룹웨어 결재 필요시 승인 후 신청 / 첨부파일은 NAS 활용 별첨 (파일명 관리용 제목 설정과 일치 권장)
                   </p>
 
-                  {/* 1~3: 인증 종류 | 등급 | 현판 품목 | 품목 요약 — 한 줄 */}
-                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 items-start">
+                  {/* 1~3: 인증 종류 | 등급 | 현판 품목 — 한 줄 */}
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
                     <div className="min-w-0">
                       <label className="block text-sm font-semibold text-slate-900 mb-2">1. 인증의 종류 <span className="text-red-500">*</span></label>
                       <select value={signData.certType} onChange={(e) => setSignData({ ...signData, certType: e.target.value, certLevel: '' })} className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-3 text-xs font-medium focus:ring-2 focus:ring-blue-500 outline-none cursor-pointer hover:bg-white">
@@ -2369,33 +2359,6 @@ return (
                           ※ 아직 품목 미연결 — 전체 품목이 표시됩니다.
                         </p>
                       )}
-                    </div>
-
-                    <div className="min-w-0 self-start">
-                      <div
-                        className="block text-[10px] font-medium tracking-widest uppercase mb-2 invisible select-none"
-                        aria-hidden
-                      >
-                        규격
-                      </div>
-                      <div className="bg-slate-50/50 rounded-xl border border-slate-200 overflow-hidden shadow-sm">
-                        <table className="w-full table-fixed text-left border-collapse text-[10px]">
-                          <thead>
-                            <tr className="bg-slate-100 text-slate-500 font-medium border-b border-slate-200 text-[9px]">
-                              <th className="p-2 pl-3 w-[40%]">선택 품명</th>
-                              <th className="p-2 text-center w-[28%]">규격(mm)</th>
-                              <th className="p-2 text-right pr-3 w-[32%]">단가</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            <tr className="font-medium text-slate-800 bg-white">
-                              <td className="p-2.5 pl-3 text-blue-600 text-xs truncate">📦 {currentSelectedInfo.label}</td>
-                              <td className="p-2.5 text-center font-mono text-slate-600 truncate">{currentSelectedInfo.size}</td>
-                              <td className="p-2.5 text-right font-mono text-emerald-600 font-medium pr-3 truncate">{currentSelectedInfo.priceStr}</td>
-                            </tr>
-                          </tbody>
-                        </table>
-                      </div>
                     </div>
                   </div>
 
@@ -2855,10 +2818,21 @@ return (
  {/* 🔥 3. 기타 제작물 — 노란 신청 내용 안에 필드만 (안쪽 박스 없음) */}
  {activeTab === 'PRINT' && (
               <div className="space-y-6 animate-fade-in pt-2">
-                  <p className="text-xs font-medium text-slate-700 leading-relaxed">
-                    <span className="text-red-600">그룹웨어 결재 승인 후 신청</span>
-                    {' / 일반소모품 입고 관리는 별도 진행필요'}
-                  </p>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-medium text-slate-700 leading-relaxed min-w-0">
+                      <span className="text-red-600">그룹웨어 결재 승인 후 신청</span>
+                      {' / 일반소모품 입고 관리는 별도 진행필요'}
+                    </p>
+                    <a
+                      href={DEFAULT_PROD_PRINT_GROUPWARE_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title="인쇄물 제작 신청서(그룹웨어 결재)"
+                      className="inline-flex items-center gap-1 shrink-0 rounded-lg bg-indigo-600 hover:bg-indigo-700 px-3 py-1.5 text-[11px] font-medium text-white shadow-sm transition-colors"
+                    >
+                      [인쇄물 제작 신청서] 그룹웨어 결재 바로가기↗
+                    </a>
+                  </div>
 
                   {/* 🚀 1. 물품 선택을 가장 먼저 하도록 상단으로 이동! */}
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -3000,12 +2974,23 @@ return (
 {/* 🔥 4. 사무문구류 — 노란 신청 내용 안에 필드만 (안쪽 박스 없음) */}
 {activeTab === 'OFFICE_SUPPLIES' && (
               <div className="space-y-6 animate-fade-in pt-2">
-                  <div className="text-xs font-medium text-slate-700 leading-relaxed space-y-0.5">
-                    <p>
-                      1) (엑셀) 각 부서원 견적서 취합 필요: [부서 발주 진행] 취합 발주서 확인 →
-                      그룹웨어 결재 승인 → 발주 진행
-                    </p>
-                    <p>2) (PDF) 부서 취합 견적서 보유: 그룹웨어 결재 승인 후 신청 진행</p>
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="text-xs font-medium text-slate-700 leading-relaxed space-y-0.5 min-w-0">
+                      <p>
+                        1) (엑셀) 각 부서원 견적서 취합 필요: [부서 발주 진행] 취합 발주서 확인 →
+                        그룹웨어 결재 승인 → 발주 진행
+                      </p>
+                      <p>2) (PDF) 부서 취합 견적서 보유: 그룹웨어 결재 승인 후 신청 진행</p>
+                    </div>
+                    <a
+                      href={DEFAULT_PROD_GROUPWARE_APPROVAL_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title="사무용품 신청서(그룹웨어 결재)"
+                      className="inline-flex items-center gap-1 shrink-0 rounded-lg bg-indigo-600 hover:bg-indigo-700 px-3 py-1.5 text-[11px] font-medium text-white shadow-sm transition-colors"
+                    >
+                      [사무용품 신청서] 그룹웨어 결재 바로가기↗
+                    </a>
                   </div>
 
                   {/* 1. 관리용 제목 */}
@@ -3193,70 +3178,7 @@ return (
               </div>
             )}
 
-            {/* 🚀 공통 7번: 추가 제작 변수 요청사항 자유기재 (사무문구류 정산 탭일 때는 숨김) */}
-            {activeTab !== 'OFFICE_SUPPLIES' && (
-              <div className="space-y-2 mt-2 pt-4 border-t border-slate-200/80">
-                <div className="flex justify-between items-center gap-2">
-                  <label className="block text-sm font-semibold text-slate-900">
-                    {customRequestStepNumber}. 추가 제작 변수 요청사항 자유기재{' '}
-                    <span className="text-slate-400 font-medium text-xs">(선택)</span>
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setCustomRequests([
-                        ...customRequests,
-                        { id: Date.now(), value: '' },
-                      ])
-                    }
-                    className="px-2 py-0.5 bg-white hover:bg-amber-50 text-slate-700 border border-slate-200 rounded-md font-medium text-[10px] flex items-center gap-1 transition-all shrink-0"
-                  >
-                    ➕ 추가
-                  </button>
-                </div>
-                <p className="text-[9px] text-slate-400 font-medium leading-snug">
-                  「➕ 추가」로 행을 만든 뒤, <span className="text-slate-500">내용을 입력한 항목만</span> 신청서에 포함됩니다. 빈 행은 제출 시 자동으로 제외됩니다.
-                </p>
-                {customRequests.length === 0 ? (
-                  <p className="text-[10px] font-medium text-slate-400">
-                    추가할 요청사항이 있으면 우측 「➕ 추가」를 눌러주세요.
-                  </p>
-                ) : (
-                  customRequests.map((req, index) => (
-                  <div key={req.id} className="flex items-center gap-2 animate-fade-in">
-                    <span className="text-slate-400 font-mono font-medium w-3.5 shrink-0 text-right text-[10px]">
-                      {index + 1}.
-                    </span>
-                    <input
-                      type="text"
-                      placeholder="요청 사항 혹은 프리뷰 문구 보조 제어 스펙 등 자유롭게 기재"
-                      value={req.value}
-                      onChange={(e) => {
-                        setCustomRequests(
-                          customRequests.map((c) =>
-                            c.id === req.id ? { ...c, value: e.target.value } : c
-                          )
-                        );
-                      }}
-                      className="flex-1 min-w-0 bg-white border border-slate-200 rounded-lg px-3 py-2 text-[11px] font-medium focus:ring-2 focus:ring-blue-500 outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setCustomRequests(customRequests.filter((c) => c.id !== req.id))
-                      }
-                      className="p-1.5 text-red-500 hover:bg-red-50 rounded-lg transition-all shrink-0 text-sm"
-                      title="이 행 삭제"
-                    >
-                      🗑️
-                    </button>
-                  </div>
-                  ))
-                )}
-              </div>
-            )}
-
-            {/* 현판·제본·기타제작: 관리용 제목 — 추가변수 아래 */}
+            {/* 현판·제본·기타제작: 관리용 제목 */}
             {['SIGN', 'PRINT', 'JEBON'].includes(activeTab) && formTitleStepNumber != null && (
               <div className="mt-2 pt-4 border-t border-slate-200/80">
                 <div className="flex items-center gap-2 mb-2">
@@ -3507,7 +3429,7 @@ return (
               </label>
               <input 
                 type="text" 
-                placeholder="회사명" 
+                placeholder="ex) 컨설팅 회사명" 
                 value={signData.companyName} 
                 onChange={(e) => setSignData({...signData, companyName: e.target.value})} 
                 className="w-full bg-white border border-slate-200 rounded-xl px-4 py-3 text-xs font-medium focus:ring-2 focus:ring-blue-500 outline-none" 
