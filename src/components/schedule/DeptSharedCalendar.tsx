@@ -2,7 +2,11 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { saveAs } from 'file-saver';
-import { getKSTDateString, getKSTNowYearMonth } from '@/utils/dateUtils';
+import {
+  formatKSTDateTimeMinute,
+  getKSTDateString,
+  getKSTNowYearMonth,
+} from '@/utils/dateUtils';
 import { getKrHolidaysForYear, KR_HOLIDAY_COLOR } from '@/utils/krHolidays';
 
 type CalEvent = {
@@ -18,6 +22,7 @@ type CalEvent = {
   color_purpose_id?: string | null;
   creator_name?: string | null;
   creator_dept?: string | null;
+  createdAt?: string | Date | null;
 };
 
 type ColorPurpose = {
@@ -617,13 +622,19 @@ async function downloadMonthScheduleExcel(opts: {
     const holiday = holidays.get(dateStr);
     const dayEvents = events.filter((ev) => eventCoversDate(ev, dateStr));
 
-    if (holiday) {
-      pushDataRow([dayLabel, '종일', '공휴일', holiday, '', '']);
-    }
     if (dayEvents.length === 0 && !holiday) {
       // 인쇄물과 동일하게 빈 날짜도 한 줄 유지
       pushDataRow([dayLabel, '', '', '', '', '']);
       continue;
+    }
+
+    /** 같은 일자 여러 행 → 일자 열만 병합 (중복 표기 제거) */
+    const startRow = sheet.rowCount + 1;
+    let firstOfDay = true;
+
+    if (holiday) {
+      pushDataRow([firstOfDay ? dayLabel : '', '종일', '공휴일', holiday, '', '']);
+      firstOfDay = false;
     }
 
     for (const ev of dayEvents) {
@@ -632,13 +643,24 @@ async function downloadMonthScheduleExcel(opts: {
         .filter(Boolean)
         .join('\n');
       pushDataRow([
-        dayLabel,
+        firstOfDay ? dayLabel : '',
         String(ev.time_text || '').trim(),
         purpose.label,
         titles,
         String(ev.location || '').trim(),
         String(ev.attendees || '').trim(),
       ]);
+      firstOfDay = false;
+    }
+
+    const endRow = sheet.rowCount;
+    if (endRow > startRow) {
+      sheet.mergeCells(startRow, 1, endRow, 1);
+      const dateCell = sheet.getCell(startRow, 1);
+      dateCell.value = dayLabel;
+      dateCell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+      dateCell.font = { name: '맑은 고딕', size: 9, color: { argb: 'FF222222' } };
+      dateCell.border = border;
     }
   }
 
@@ -1013,6 +1035,8 @@ type ModalState =
       color: string;
       /** null = 개인 설정 */
       color_purpose_id: string | null;
+      creator_name?: string | null;
+      createdAt?: string | Date | null;
     };
 
 type PurposeEditState =
@@ -1210,6 +1234,8 @@ export default function DeptSharedCalendar() {
       end_date: ev.end_date || ev.start_date,
       color: purpose?.color || ev.color || COLORS[0],
       color_purpose_id: purposeId,
+      creator_name: ev.creator_name,
+      createdAt: ev.createdAt,
     });
   };
 
@@ -1882,6 +1908,13 @@ export default function DeptSharedCalendar() {
               <p className="text-[11px] font-normal text-slate-500 mt-0.5">
                 {unitName || '소속'} 전원에게 바로 공유됩니다
               </p>
+              {modal.mode === 'edit' ? (
+                <p className="text-[10px] font-medium text-slate-900 mt-1.5 leading-snug">
+                  등록자 · {String(modal.creator_name || '').trim() || '-'}
+                  {' · '}
+                  등록일 · {formatKSTDateTimeMinute(modal.createdAt) || '-'}
+                </p>
+              ) : null}
             </div>
             <div className="p-5 space-y-3">
               <div>

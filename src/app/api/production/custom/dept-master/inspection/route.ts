@@ -214,7 +214,8 @@ export async function POST(req: Request) {
     });
     const allowedCategories = resolveAccessibleProductionCategories(
       auth,
-      'inspection'
+      'inspection',
+      { requireEditor: true }
     );
     const body = await req.json().catch(() => ({}));
     const action = String(body.action || '').trim().toLowerCase();

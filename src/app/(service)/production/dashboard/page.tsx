@@ -483,7 +483,7 @@ function ProductionAdminWideCard({
       : [{ href, label: buttonLabel, primary: true }];
 
   return (
-    <div className="w-full bg-slate-900 rounded-[1.75rem] p-5 md:px-8 md:py-6 shadow-[0_12px_36px_rgb(15,23,42,0.18)] border border-slate-700/80 transition-all duration-300 hover:shadow-[0_16px_40px_rgb(15,23,42,0.28)]">
+    <div className="w-full rounded-[1.75rem] p-5 md:px-8 md:py-6 bg-gradient-to-r from-slate-900 via-indigo-950 to-indigo-900 shadow-[0_12px_36px_rgb(15,23,42,0.22)] border border-indigo-800/50 transition-all duration-300 hover:shadow-[0_16px_40px_rgb(49,46,129,0.28)]">
       <div className="flex flex-col md:flex-row md:items-center gap-5 md:gap-8">
         <div className="flex items-start gap-3 min-w-0 flex-1">
           <div className="w-12 h-12 shrink-0 rounded-2xl flex items-center justify-center text-2xl shadow-sm bg-white/10 text-white">
@@ -494,11 +494,11 @@ function ProductionAdminWideCard({
               <h2 className="text-lg md:text-xl font-medium text-white tracking-tight leading-tight">
                 {title}
               </h2>
-              <span className="inline-block px-2 py-0.5 rounded text-[9px] font-medium tracking-widest uppercase leading-none bg-white/10 text-slate-200">
+              <span className="inline-block px-2 py-0.5 rounded text-[9px] font-medium tracking-widest uppercase leading-none bg-indigo-400/20 text-indigo-100">
                 {titleEn}
               </span>
             </div>
-            <p className="mt-1.5 text-[12px] text-slate-400 font-medium leading-relaxed line-clamp-2">
+            <p className="mt-1.5 text-[12px] text-slate-300 font-medium leading-relaxed line-clamp-2">
               {desc}
             </p>
           </div>
@@ -513,8 +513,8 @@ function ProductionAdminWideCard({
                 href={action.href}
                 className={`flex-1 flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl font-medium text-[13px] shadow-sm uppercase tracking-wider transition-all active:scale-[0.98] whitespace-nowrap ${
                   isPrimary
-                    ? 'bg-white text-slate-900 hover:bg-slate-100'
-                    : 'bg-slate-800 text-slate-200 hover:bg-slate-700 border border-slate-600/80'
+                    ? 'bg-white text-slate-900 hover:bg-indigo-50'
+                    : 'bg-white/10 text-slate-100 hover:bg-white/15 border border-white/20'
                 }`}
               >
                 {action.label}

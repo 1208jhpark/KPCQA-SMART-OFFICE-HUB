@@ -26,6 +26,7 @@ import {
   productionLinePath,
   resolveProductionLine,
 } from '@/lib/production-line';
+import { PRODUCTION_NO_UNIT_MESSAGE } from '@/lib/production-dept-scope';
 import * as XLSX from 'xlsx';
 import {
   parseOfficeQuoteFromWorkbook,
@@ -211,7 +212,10 @@ export default function ProductionApplyForm() {
   const alertNoEditPermission = () => alert('편집 권한이 없습니다.');
   const alertNoLv1Permission = () => alert('시드 항목 삭제는 LV_1만 가능합니다.');
 
-  const handleVendorPriorityChange = async (
+  /** 라인별 업체 마스터 — 현재 apply 코너 분류 */
+  const vendorLineCategory = lockedCategory || activeTab;
+
+  const handleVendorDefaultChange = async (
     vendor: {
       id: string;
       label: string;
@@ -219,51 +223,31 @@ export default function ProductionApplyForm() {
       contact?: string;
       email?: string;
       items?: string;
+      category?: string;
       priorityCategory?: string;
     },
-    priorityCategory: string
+    isDefault: boolean
   ) => {
     if (!canEdit) return alertNoEditPermission();
     try {
       const res = await fetch('/api/production/custom/admin/vendors', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...vendor, priorityCategory }),
+        body: JSON.stringify({
+          ...vendor,
+          category: vendor.category || vendorLineCategory,
+          isDefault,
+        }),
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        return alert(err.message || '우선 연결 저장 실패');
+        return alert(err.message || '기본 업체 저장 실패');
       }
       await reloadMasters();
     } catch {
-      alert('우선 연결 저장 중 오류가 발생했습니다.');
+      alert('기본 업체 저장 중 오류가 발생했습니다.');
     }
   };
-
-  const renderVendorPrioritySelect = (
-    value: string,
-    onChange: (next: string) => void,
-    disabled = false
-  ) => (
-    <select
-      value={value || ''}
-      disabled={disabled}
-      onChange={(e) => onChange(e.target.value)}
-      className={`text-[10px] font-medium rounded-lg border px-2 py-1 outline-none ${
-        disabled
-          ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
-          : 'bg-indigo-50 text-indigo-700 border-indigo-200 cursor-pointer focus:border-indigo-400'
-      }`}
-      title="이 업체를 우선 연결할 품목"
-    >
-      <option value="">우선 품목 없음</option>
-      {displayCategories.map((cat) => (
-        <option key={cat.id} value={cat.id}>
-          {cat.icon} {cat.label}
-        </option>
-      ))}
-    </select>
-  );
 
   // 공통 마스터 — DB API 로드 (localStorage/하드코딩 금지)
   const [plateMasterList, setPlateMasterList] = useState<
@@ -276,6 +260,7 @@ export default function ProductionApplyForm() {
     contact?: string;
     email?: string;
     items?: string;
+    category?: string;
     priorityCategory?: string;
   }[]>([]);
   const [printItemMasterList, setPrintItemMasterList] = useState<
@@ -300,6 +285,8 @@ export default function ProductionApplyForm() {
     contact: '',
     email: '',
     items: '',
+    category: '',
+    isDefault: false,
     priorityCategory: '',
   };
   const emptyPrintItemForm = {
@@ -711,9 +698,13 @@ const [signData, setSignData] = useState({
 
   const reloadMasters = async () => {
     const ts = Date.now();
+    const lineCat = lockedCategory || activeTab;
+    const vendorQuery = lineCat
+      ? `category=${encodeURIComponent(lineCat)}&t=${ts}`
+      : `t=${ts}`;
     const [vendorsRes, platesRes, certsRes, jebonSizesRes, addressesRes, printItemsRes] =
       await Promise.all([
-      fetch(`/api/production/custom/admin/vendors?t=${ts}`, { cache: 'no-store' }),
+      fetch(`/api/production/custom/admin/vendors?${vendorQuery}`, { cache: 'no-store' }),
       fetch(`/api/production/custom/admin/plates?t=${ts}`, { cache: 'no-store' }),
       fetch(`/api/production/custom/admin/certs?t=${ts}`, { cache: 'no-store' }),
       fetch(`/api/production/custom/admin/jebon-sizes?t=${ts}`, { cache: 'no-store' }),
@@ -727,6 +718,7 @@ const [signData, setSignData] = useState({
       contact?: string;
       email?: string;
       items?: string;
+      category?: string;
       priorityCategory?: string;
     }[] = [];
     if (vendorsRes.ok) {
@@ -739,6 +731,7 @@ const [signData, setSignData] = useState({
             contact: v.contact || '',
             email: v.email || '',
             items: v.items || '',
+            category: v.category || '',
             priorityCategory: v.priorityCategory || '',
           }))
         : [];
@@ -916,6 +909,15 @@ const [signData, setSignData] = useState({
       reloadUnitOptions(),
     ]).catch(() => setMastersReady(true));
   }, []);
+
+  /** 라인(분류) 바뀌면 해당 코너 업체만 다시 로드 */
+  const vendorLineCatRef = useRef(vendorLineCategory);
+  useEffect(() => {
+    if (vendorLineCatRef.current === vendorLineCategory) return;
+    vendorLineCatRef.current = vendorLineCategory;
+    if (!mastersReady) return;
+    void reloadMasters().catch(() => undefined);
+  }, [vendorLineCategory, mastersReady]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -1735,7 +1737,7 @@ const formattedValidPeriod = useMemo(() => {
     }
     if (
       !confirm(
-        '시드 기본 외주업체(아트로릭·한생미디어 3종·드림디포) 중 없거나 삭제된 항목만 다시 채웁니다.\n이미 있는 업체의 명칭·연락처·품목·우선연결은 변경되지 않습니다. 계속할까요?'
+        '시드 기본 외주업체(아트로릭·한생미디어 3종·드림디포) 중 없거나 삭제된 항목만 다시 채웁니다.\n이미 있는 업체의 명칭·연락처·품목·라인·기본여부는 변경되지 않습니다. 계속할까요?'
       )
     ) {
       return;
@@ -2174,6 +2176,26 @@ if (activeTab === 'SIGN') {
 // 🚀 안전한 위치로 정착된 세션 로딩 가드
 if (typeof isSessionLoading !== 'undefined' && (isSessionLoading || !mastersReady)) {
   return <LoadingState />;
+}
+
+const hasLoginUnit = Boolean(
+  String(currentUser?.unit_id || currentUser?.dept_id || currentUser?.unit?.id || '').trim()
+);
+if (!hasLoginUnit) {
+  return (
+    <div
+      className={
+        isDeptApply
+          ? 'w-full rounded-2xl border border-amber-200 bg-amber-50 px-6 py-10 text-center font-sans'
+          : 'w-full max-w-[1600px] mx-auto rounded-2xl border border-amber-200 bg-amber-50 px-6 py-16 text-center font-sans'
+      }
+    >
+      <p className="text-base font-bold text-amber-900">{PRODUCTION_NO_UNIT_MESSAGE}</p>
+      <p className="mt-2 text-sm font-medium text-amber-800/80">
+        관리자에게 소속 부서 등록을 요청한 뒤 다시 이용해 주세요.
+      </p>
+    </div>
+  );
 }
 
 // 🚀 메인 UI 렌더링 리턴 시작
@@ -3895,7 +3917,11 @@ return (
               <div>
                 <h3 className="text-xs font-medium tracking-widest text-blue-400 uppercase">Vendor Management Settings</h3>
                 <div className="flex items-center gap-2 mt-0.5 flex-wrap">
-                  <h2 className="text-xl font-medium">외주 업체(VENDOR) 관리 설정</h2>
+                  <h2 className="text-xl font-medium">
+                    외주 업체 관리 ·{' '}
+                    {displayCategories.find((c) => c.id === vendorLineCategory)?.label ||
+                      '현재 라인'}
+                  </h2>
                   <DeptAssigneeLine
                     editorNames={editorNames}
                     label="👤 편집 권한자"
@@ -3915,11 +3941,11 @@ return (
                   <div>
                     <h4 className="text-sm font-medium text-slate-800">🏢 외주 제작사 등록 관리</h4>
                     <p className="text-xs text-slate-400 mt-1">
-                      DB 공통 마스터입니다. 등록은 누구나 가능하며, 수정은 Edit, 시드 업체(아트로릭·한생미디어 3종·드림디포) 삭제는 LV_1만 가능합니다.
+                      이 라인 전용 업체 목록입니다. 등록은 누구나 가능하며, 수정은 Edit, 시드 업체 삭제는 LV_1만 가능합니다.
                     </p>
                     <p className="text-[10px] text-slate-400 mt-1.5 leading-relaxed">
-                      등록한 업체는 신청서 <span className="font-medium text-slate-500">외주 업체 · 제출 전 확인</span> 선택란에 반영됩니다.
-                      각 업체에 <span className="font-medium text-slate-500">우선 연결 품목</span>을 지정하면 해당 품목 탭에서 자동 선택·연락 카드가 표시됩니다.
+                      등록한 업체는 이 코너 신청서 <span className="font-medium text-slate-500">외주 업체 · 제출 전 확인</span>에만 반영됩니다.
+                      <span className="font-medium text-slate-500"> 기본 업체</span>를 지정하면 신청 시 자동 선택됩니다.
                     </p>
                   </div>
                 </div>
@@ -3981,12 +4007,17 @@ return (
                     />
                   </div>
 
-                  <div>
-                    <label className="block text-[9px] font-medium text-slate-400 mb-1">🔗 우선 연결 품목</label>
-                    {renderVendorPrioritySelect(newVendorData.priorityCategory || '', (next) =>
-                      setNewVendorData({ ...newVendorData, priorityCategory: next })
-                    )}
-                  </div>
+                  <label className="flex items-center gap-2 text-[11px] font-medium text-slate-600 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(newVendorData.isDefault)}
+                      onChange={(e) =>
+                        setNewVendorData({ ...newVendorData, isDefault: e.target.checked })
+                      }
+                      className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                    />
+                    이 코너 기본 업체로 지정
+                  </label>
 
                   <div className="flex justify-end pt-2 border-t border-slate-100">
                     <button
@@ -3994,6 +4025,9 @@ return (
                       onClick={async () => {
                         const label = newVendorData.label.trim();
                         if (!label) return alert('업체명을 입력하세요.');
+                        if (!vendorLineCategory) {
+                          return alert('라인 정보가 없습니다. 페이지를 새로고침해 주세요.');
+                        }
                         try {
                           const res = await fetch('/api/production/custom/admin/vendors', {
                             method: 'POST',
@@ -4004,7 +4038,8 @@ return (
                               contact: newVendorData.contact,
                               email: newVendorData.email,
                               items: newVendorData.items,
-                              priorityCategory: newVendorData.priorityCategory,
+                              category: vendorLineCategory,
+                              isDefault: Boolean(newVendorData.isDefault),
                             }),
                           });
                           const err = await res.json().catch(() => ({}));
@@ -4028,6 +4063,8 @@ return (
                                       contact: created.contact || '',
                                       email: created.email || '',
                                       items: created.items || '',
+                                      category: created.category || vendorLineCategory,
+                                      priorityCategory: created.priorityCategory || '',
                                     },
                                   ]
                             );
@@ -4078,13 +4115,20 @@ return (
                             <input type="text" placeholder={`예: 현판제작, 명함제작, 인증서 용지 / 제본, 기타 제작, 쇼핑백, 상장케이스 / ${officeSuppliesLabel} 등 `} value={editingVendorData.items || ''} onChange={(e) => setEditingVendorData({...editingVendorData, items: e.target.value})} className="w-full bg-yellow-50/50 border border-yellow-200/60 rounded-lg px-3 py-2 text-xs outline-none focus:border-yellow-400" />
                           </div>
 
-                          <div>
-                            <label className="block text-[9px] font-medium text-slate-400 mb-1">🔗 우선 연결 품목</label>
-                            {renderVendorPrioritySelect(
-                              editingVendorData.priorityCategory || '',
-                              (next) => setEditingVendorData({ ...editingVendorData, priorityCategory: next })
-                            )}
-                          </div>
+                          <label className="flex items-center gap-2 text-[11px] font-medium text-slate-600 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(editingVendorData.isDefault)}
+                              onChange={(e) =>
+                                setEditingVendorData({
+                                  ...editingVendorData,
+                                  isDefault: e.target.checked,
+                                })
+                              }
+                              className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                            />
+                            이 코너 기본 업체로 지정
+                          </label>
 
                           <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
                             <button type="button" onClick={() => setEditingVendorId(null)} className="text-[10px] font-medium text-slate-500 bg-slate-100 px-3 py-1.5 rounded-lg">취소</button>
@@ -4099,7 +4143,16 @@ return (
                                   const res = await fetch('/api/production/custom/admin/vendors', {
                                     method: 'PUT',
                                     headers: { 'Content-Type': 'application/json' },
-                                    body: JSON.stringify({ id: v.id, ...editingVendorData }),
+                                    body: JSON.stringify({
+                                      id: v.id,
+                                      label: editingVendorData.label,
+                                      managerName: editingVendorData.managerName,
+                                      contact: editingVendorData.contact,
+                                      email: editingVendorData.email,
+                                      items: editingVendorData.items,
+                                      category: v.category || vendorLineCategory,
+                                      isDefault: Boolean(editingVendorData.isDefault),
+                                    }),
                                   });
                                   if (!res.ok) {
                                     const err = await res.json().catch(() => ({}));
@@ -4129,11 +4182,27 @@ return (
                           <div className="flex justify-between items-start gap-2">
                             <div className="flex flex-wrap items-center gap-2 min-w-0">
                               <span className="text-sm font-medium text-slate-800">🏢 {v.label}</span>
-                              {renderVendorPrioritySelect(
-                                v.priorityCategory || '',
-                                (next) => handleVendorPriorityChange(v, next),
-                                !canEdit
-                              )}
+                              <label
+                                className={`inline-flex items-center gap-1.5 text-[10px] font-medium rounded-lg border px-2 py-1 ${
+                                  !canEdit
+                                    ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                                    : 'bg-indigo-50 text-indigo-700 border-indigo-200 cursor-pointer'
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  disabled={!canEdit}
+                                  checked={
+                                    String(v.priorityCategory || '').toUpperCase() ===
+                                    vendorLineCategory
+                                  }
+                                  onChange={(e) =>
+                                    void handleVendorDefaultChange(v, e.target.checked)
+                                  }
+                                  className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                                />
+                                기본 업체
+                              </label>
                             </div>
                             <div className="flex gap-1.5 shrink-0">
                               <button
@@ -4149,6 +4218,10 @@ return (
                                     contact: v.contact || '',
                                     email: v.email || '',
                                     items: v.items || '',
+                                    category: v.category || vendorLineCategory,
+                                    isDefault:
+                                      String(v.priorityCategory || '').toUpperCase() ===
+                                      vendorLineCategory,
                                     priorityCategory: v.priorityCategory || '',
                                   });
                                 }}
@@ -4184,7 +4257,7 @@ return (
                                     return alert('최소 한 개 이상의 외주업체가 필요합니다.');
                                   if (
                                     !confirm(
-                                      `[${v.label}] 업체를 공통 마스터에서 삭제(비활성)하시겠습니까?\n(모든 신청자에게 동일하게 반영됩니다)`
+                                      `[${v.label}] 업체를 이 라인 목록에서 삭제(비활성)하시겠습니까?\n(이 코너 신청자에게만 반영됩니다)`
                                     )
                                   )
                                     return;

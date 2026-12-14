@@ -20,47 +20,65 @@ const READ_PATHS = [
   '/production/custom/admin/archive',
 ];
 
-const VALID_PRIORITY_CATEGORIES = new Set([
-  '',
-  'SIGN',
-  'JEBON',
-  'PRINT',
-  'OFFICE_SUPPLIES',
-]);
+const VALID_CATEGORIES = new Set(['SIGN', 'JEBON', 'PRINT', 'OFFICE_SUPPLIES']);
 
-function parsePriorityCategory(raw: unknown): string {
+function parseCategory(raw: unknown, required = false): string {
   const value = String(raw ?? '').trim().toUpperCase();
-  if (!VALID_PRIORITY_CATEGORIES.has(value)) {
-    throw new Error('우선 연결 품목이 올바르지 않습니다.');
+  if (!value) {
+    if (required) throw new Error('라인(분류)이 필요합니다.');
+    return '';
+  }
+  if (!VALID_CATEGORIES.has(value)) {
+    throw new Error('라인(분류)이 올바르지 않습니다.');
   }
   return value;
 }
 
-async function assignExclusivePriorityCategory(vendorId: string, priorityCategory: string) {
-  if (!priorityCategory) return;
-  await prisma.productionVendorMaster.updateMany({
-    where: {
-      priorityCategory,
-      id: { not: vendorId },
-      isActive: true,
-    },
+/** 라인 기본 업체 — 같은 category 안에서만 1개 */
+async function assignExclusiveLineDefault(vendorId: string, category: string, asDefault: boolean) {
+  if (!category) return;
+  if (asDefault) {
+    await prisma.productionVendorMaster.updateMany({
+      where: {
+        category,
+        priorityCategory: category,
+        id: { not: vendorId },
+        isActive: true,
+      },
+      data: { priorityCategory: '' },
+    });
+    await prisma.productionVendorMaster.update({
+      where: { id: vendorId },
+      data: { priorityCategory: category },
+    });
+    return;
+  }
+  await prisma.productionVendorMaster.update({
+    where: { id: vendorId },
     data: { priorityCategory: '' },
   });
 }
 
-export async function GET() {
+export async function GET(req: Request) {
   try {
     await authorizeAnyMenuPaths(READ_PATHS);
+    const { searchParams } = new URL(req.url);
+    const category = parseCategory(searchParams.get('category'));
     const vendors = await prisma.productionVendorMaster.findMany({
-      where: { isActive: true },
+      where: {
+        isActive: true,
+        ...(category ? { category } : {}),
+      },
     });
-    // 가나다순 — 시드·신규 등록 모두 동일 규칙
     vendors.sort((a, b) => a.label.localeCompare(b.label, 'ko'));
     return NextResponse.json(vendors);
   } catch (error) {
     const authRes = authErrorToResponse(error);
     if (authRes.status !== 500) return authRes;
     console.error('제작 외주업체 조회 오류:', error);
+    if (error instanceof Error && error.message.includes('라인')) {
+      return NextResponse.json({ message: error.message }, { status: 400 });
+    }
     return NextResponse.json({ message: '외주업체 조회 실패' }, { status: 500 });
   }
 }
@@ -69,7 +87,6 @@ export async function POST(req: Request) {
   try {
     const body = await req.json();
 
-    // 시드 누락분 복구: 없으면 추가, 비활성만 재활성 (명칭·연락처·품목·우선연결 보존) — Edit
     if (body?.action === 'restore-seeds') {
       await authorizeAnyMenuPaths(READ_PATHS, { requireEditor: true });
 
@@ -85,7 +102,6 @@ export async function POST(req: Request) {
             where: { label: seed.label },
           });
         }
-        // 한생미디어(쇼핑백) → (쇼핑백, 달력) 리네임 전 잔여분
         if (!existing && seed.id === 'seed_vend_hanseng_bag') {
           existing = await prisma.productionVendorMaster.findFirst({
             where: { label: '한생미디어(쇼핑백)' },
@@ -101,11 +117,14 @@ export async function POST(req: Request) {
               contact: seed.contact,
               email: seed.email,
               items: seed.items,
+              category: seed.category,
               priorityCategory: seed.priorityCategory,
               isActive: true,
             },
           });
-          await assignExclusivePriorityCategory(seed.id, seed.priorityCategory);
+          if (seed.priorityCategory) {
+            await assignExclusiveLineDefault(seed.id, seed.category, true);
+          }
           created += 1;
           continue;
         }
@@ -117,7 +136,12 @@ export async function POST(req: Request) {
           });
           reactivated += 1;
         }
-        // 시드 이메일이 있고 DB 이메일이 비어 있으면만 채움 (기존 값 보존)
+        if (!String(existing.category || '').trim() && seed.category) {
+          await prisma.productionVendorMaster.update({
+            where: { id: existing.id },
+            data: { category: seed.category },
+          });
+        }
         if (seed.email && !String(existing.email || '').trim()) {
           await prisma.productionVendorMaster.update({
             where: { id: existing.id },
@@ -136,10 +160,13 @@ export async function POST(req: Request) {
       });
     }
 
-    await authorizeAnyMenuPaths(READ_PATHS); // 신규 등록: Access
+    await authorizeAnyMenuPaths(READ_PATHS);
     const label = String(body.label || '').trim();
     if (!label) return NextResponse.json({ message: '업체명은 필수입니다.' }, { status: 400 });
-    const priorityCategory = parsePriorityCategory(body.priorityCategory);
+    const category = parseCategory(body.category, true);
+    const asDefault =
+      body.isDefault === true ||
+      String(body.priorityCategory || '').trim().toUpperCase() === category;
 
     const vendor = await prisma.productionVendorMaster.create({
       data: {
@@ -148,17 +175,20 @@ export async function POST(req: Request) {
         contact: String(body.contact || '').trim(),
         email: String(body.email || '').trim(),
         items: String(body.items || '').trim(),
-        priorityCategory,
+        category,
+        priorityCategory: asDefault ? category : '',
         isActive: true,
       },
     });
-    await assignExclusivePriorityCategory(vendor.id, priorityCategory);
+    if (asDefault) {
+      await assignExclusiveLineDefault(vendor.id, category, true);
+    }
     return NextResponse.json({ message: '저장 완료', data: vendor }, { status: 201 });
   } catch (error) {
     const authRes = authErrorToResponse(error);
     if (authRes.status !== 500) return authRes;
     console.error('제작 외주업체 등록 오류:', error);
-    if (error instanceof Error && error.message.includes('우선 연결')) {
+    if (error instanceof Error && (error.message.includes('라인') || error.message.includes('우선'))) {
       return NextResponse.json({ message: error.message }, { status: 400 });
     }
     return NextResponse.json({ message: '저장 실패' }, { status: 500 });
@@ -167,17 +197,32 @@ export async function POST(req: Request) {
 
 export async function PUT(req: Request) {
   try {
-    // 수정: UI 수정(Edit)과 동일 — Access path 중 Edit 필요 (신규 등록 POST는 Access)
     await authorizeAnyMenuPaths(READ_PATHS, { requireEditor: true });
     const body = await req.json();
     const id = String(body.id || '').trim();
     if (!id) return NextResponse.json({ message: '업체 ID가 필요합니다.' }, { status: 400 });
     const label = String(body.label || '').trim();
     if (!label) return NextResponse.json({ message: '업체명은 필수입니다.' }, { status: 400 });
-    const priorityCategory =
-      body.priorityCategory !== undefined
-        ? parsePriorityCategory(body.priorityCategory)
-        : undefined;
+
+    const existing = await prisma.productionVendorMaster.findUnique({ where: { id } });
+    if (!existing) {
+      return NextResponse.json({ message: '업체를 찾을 수 없습니다.' }, { status: 404 });
+    }
+
+    const category =
+      body.category !== undefined
+        ? parseCategory(body.category, true)
+        : String(existing.category || '').trim().toUpperCase();
+    if (!category || !VALID_CATEGORIES.has(category)) {
+      return NextResponse.json({ message: '라인(분류)이 필요합니다.' }, { status: 400 });
+    }
+
+    let asDefault: boolean | undefined;
+    if (body.isDefault !== undefined) {
+      asDefault = Boolean(body.isDefault);
+    } else if (body.priorityCategory !== undefined) {
+      asDefault = String(body.priorityCategory || '').trim().toUpperCase() === category;
+    }
 
     const vendor = await prisma.productionVendorMaster.update({
       where: { id },
@@ -187,18 +232,21 @@ export async function PUT(req: Request) {
         contact: String(body.contact || '').trim(),
         email: String(body.email || '').trim(),
         items: String(body.items || '').trim(),
-        ...(priorityCategory !== undefined ? { priorityCategory } : {}),
+        category,
+        ...(asDefault === undefined
+          ? {}
+          : { priorityCategory: asDefault ? category : '' }),
       },
     });
-    if (priorityCategory) {
-      await assignExclusivePriorityCategory(vendor.id, priorityCategory);
+    if (asDefault !== undefined) {
+      await assignExclusiveLineDefault(vendor.id, category, asDefault);
     }
     return NextResponse.json({ message: '저장 완료', data: vendor });
   } catch (error) {
     const authRes = authErrorToResponse(error);
     if (authRes.status !== 500) return authRes;
     console.error('제작 외주업체 수정 오류:', error);
-    if (error instanceof Error && error.message.includes('우선 연결')) {
+    if (error instanceof Error && error.message.includes('라인')) {
       return NextResponse.json({ message: error.message }, { status: 400 });
     }
     return NextResponse.json({ message: '저장 실패' }, { status: 500 });
@@ -226,9 +274,18 @@ export async function DELETE(req: Request) {
       return NextResponse.json({ message: '편집 권한이 없습니다.' }, { status: 403 });
     }
 
-    const activeCount = await prisma.productionVendorMaster.count({ where: { isActive: true } });
+    const category = String(row.category || '').trim();
+    const activeCount = await prisma.productionVendorMaster.count({
+      where: {
+        isActive: true,
+        ...(category ? { category } : {}),
+      },
+    });
     if (activeCount <= 1) {
-      return NextResponse.json({ message: '최소 한 개 이상의 외주업체가 필요합니다.' }, { status: 400 });
+      return NextResponse.json(
+        { message: '이 라인에는 최소 한 개 이상의 외주업체가 필요합니다.' },
+        { status: 400 }
+      );
     }
 
     await prisma.productionVendorMaster.update({

@@ -1,9 +1,10 @@
 /**
  * 제작 외주업체(VENDOR) 시드 기본값
  * (migration seed_vend_* / seed-production-masters / 시드 항목 복구와 동일 기준).
- * - 복구 시: 없으면 생성, 비활성만 재활성. 기존 명칭·연락처·품목·우선연결은 덮어쓰지 않음.
+ * - 복구 시: 없으면 생성, 비활성만 재활성. 기존 명칭·연락처·품목·라인·우선연결은 덮어쓰지 않음.
  * - 식별: 고정 id 또는 업체명(label) — 과거 cuid 생성분도 시드로 취급.
  * - 구 시드 `한생미디어`(통합)는 삭제 보호만 유지 (신규 시드는 3종 분리).
+ * - category: 라인별 apply에서 각각 관리 (SIGN/JEBON/PRINT/OFFICE_SUPPLIES)
  */
 export const SEED_VENDOR_DEFAULTS = [
   {
@@ -13,6 +14,7 @@ export const SEED_VENDOR_DEFAULTS = [
     contact: '',
     email: 'song@artroric.com',
     items: '인증서용지, 컬러대봉투, 현판',
+    category: 'SIGN',
     priorityCategory: 'SIGN',
   },
   {
@@ -22,6 +24,7 @@ export const SEED_VENDOR_DEFAULTS = [
     contact: '',
     email: 'jhylee@kpcm.or.kr',
     items: '상장케이스',
+    category: 'PRINT',
     priorityCategory: '',
   },
   {
@@ -31,6 +34,7 @@ export const SEED_VENDOR_DEFAULTS = [
     contact: '',
     email: 'kskim@kpcm.or.kr, jhseok@kpcm.or.kr',
     items: '제본',
+    category: 'JEBON',
     priorityCategory: 'JEBON',
   },
   {
@@ -40,6 +44,7 @@ export const SEED_VENDOR_DEFAULTS = [
     contact: '',
     email: 'kskim@kpcm.or.kr',
     items: '쇼핑백, 달력',
+    category: 'PRINT',
     priorityCategory: '',
   },
   {
@@ -49,6 +54,7 @@ export const SEED_VENDOR_DEFAULTS = [
     contact: '',
     email: 'dream7395@naver.com',
     items: '경조사봉투, 사무문구',
+    category: 'OFFICE_SUPPLIES',
     priorityCategory: 'OFFICE_SUPPLIES',
   },
 ] as const;

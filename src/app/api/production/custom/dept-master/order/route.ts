@@ -206,7 +206,9 @@ export async function POST(req: Request) {
     const auth = await authorizeAnyMenuPaths(ORDER_WRITE_PATHS, {
       requireEditor: true,
     });
-    const allowedCategories = resolveAccessibleProductionCategories(auth, 'order');
+    const allowedCategories = resolveAccessibleProductionCategories(auth, 'order', {
+      requireEditor: true,
+    });
     const body = await req.json();
     const requestIds = Array.isArray(body.requestIds)
       ? body.requestIds.map((id: unknown) => String(id || '').trim()).filter(Boolean)
@@ -341,7 +343,9 @@ export async function PATCH(req: Request) {
     const auth = await authorizeAnyMenuPaths(ORDER_WRITE_PATHS, {
       requireEditor: true,
     });
-    const allowedCategories = resolveAccessibleProductionCategories(auth, 'order');
+    const allowedCategories = resolveAccessibleProductionCategories(auth, 'order', {
+      requireEditor: true,
+    });
     const body = await req.json().catch(() => ({}));
     const id = String(body.id || '').trim();
     const action = String(body.action || '').trim().toLowerCase();

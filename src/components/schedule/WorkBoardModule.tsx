@@ -1957,9 +1957,10 @@ export default function WorkBoardModule() {
               <div className="min-w-0">
                 {editId ? (
                   <div className="px-1 space-y-0.5 text-[10px] font-medium text-slate-400 leading-snug">
-                    <p>
-                      생성자 · {String(editMeta?.creator_name || '').trim() || '-'} ·{' '}
-                      {formatKSTDateTimeMinute(editMeta?.createdAt)}
+                    <p className="text-slate-900">
+                      등록자 · {String(editMeta?.creator_name || '').trim() || '-'}
+                      {' · '}
+                      등록일 · {formatKSTDateTimeMinute(editMeta?.createdAt) || '-'}
                     </p>
                     {String(editMeta?.updated_by_name || '').trim() ? (
                       <p>

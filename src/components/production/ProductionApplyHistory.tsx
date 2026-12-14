@@ -17,7 +17,6 @@ import {
   productionStatusLabel,
   productionStatusTextClass,
 } from '@/lib/production-status';
-import { isCustomerDirectShip } from '@/lib/production-shipping';
 import {
   PRODUCTION_MY_ORDERS_TABS,
   useInterfaceStepTabs,
@@ -743,18 +742,11 @@ export default function ProductionApplyHistory() {
                       item.category,
                       Boolean((item as { isArchived?: boolean }).isArchived)
                     );
-                    const isDirectShipDone =
-                      item.status === PRODUCTION_STATUS.VERIFIED &&
-                      isCustomerDirectShip({
-                        category: item.category,
-                        options: opts,
-                      });
-                    const isHqReceivedDone =
-                      item.status === PRODUCTION_STATUS.VERIFIED && !isDirectShipDone;
+                    const isVerifiedDone = item.status === PRODUCTION_STATUS.VERIFIED;
                     const statusClass = `${
                       item.status === PRODUCTION_STATUS.ACCEPTED
                         ? 'text-orange-600'
-                        : isDirectShipDone || isHqReceivedDone
+                        : isVerifiedDone
                           ? 'text-slate-800'
                           : productionStatusTextClass(item.status, opts, item.category)
                     } font-medium`;
@@ -870,17 +862,6 @@ export default function ProductionApplyHistory() {
                               </button>
                             );
                           })()
-                        ) : isDirectShipDone ? (
-                          <span
-                            className={`inline-flex flex-col items-center leading-tight ${statusClass}`}
-                          >
-                            <span className="text-[10px] font-medium whitespace-nowrap">
-                              발주전송
-                            </span>
-                            <span className="text-[9px] font-medium whitespace-nowrap normal-case tracking-normal">
-                              (고객사직발송)
-                            </span>
-                          </span>
                         ) : (
                           <span className={`text-[10px] font-medium whitespace-nowrap ${statusClass}`}>
                             {statusLabel}

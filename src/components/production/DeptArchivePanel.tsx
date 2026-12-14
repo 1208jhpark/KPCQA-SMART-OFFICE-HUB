@@ -1717,9 +1717,9 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
 
     const rows: Array<Record<ArchiveSelectedListHeader, string | number>> = [];
     let no = 1;
-    /** 사무용품 부서 보관함: 발주번호(묶음)당 금액 1행 — 품목 명세 전개 안 함 */
+    /** 사무용품 보관함(부서·마스터): 발주번호(묶음)당 금액 1행 — 품목 명세 전개 안 함 */
     const officeBatchListExcel =
-      isDeptArchive && activeCategory === 'OFFICE_SUPPLIES';
+      isArchiveBoard && activeCategory === 'OFFICE_SUPPLIES';
     for (const batch of selected) {
       const kind = getBatchLabelKind(batch, activeCategory);
       const batchName = formatBatchDisplayName(batch.id, kind);
@@ -1743,9 +1743,6 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
             ].map((d) => String(d).trim()).filter(Boolean)
           )
         );
-        const applicants = Array.from(
-          new Set(items.map((i) => String(i.userName || '').trim()).filter(Boolean))
-        );
         const titles = items
           .map((i) => String(i.title || '').trim())
           .filter(Boolean);
@@ -1763,13 +1760,13 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
           NO: no++,
           발주번호: dash(batchName),
           분류: dash(CATEGORY_LABEL.OFFICE_SUPPLIES),
-          관리번호: items.length === 1 ? dash(items[0]?.postNumber) : `${items.length}건`,
+          관리번호: '',
           소속부서: dash(depts.join(', ') || (batch.depts || []).join(', ')),
-          신청자: dash(applicants.join(', ')),
+          신청자: '',
           관리용제목: dash(titleLabel),
           외주업체: dash((batch.vendors || []).join(', ')),
           발주확정일: dash(dispatched),
-          발주담당자: showOrderManagerColumn ? dash(managerLabel) : '',
+          발주담당자: '',
           수량: qty,
           명세확인금액: getBatchFinalAmount(batch),
         });
@@ -1845,7 +1842,7 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
 
     try {
       const buffer = await writeArchiveSelectedExcelBuffer(rows, {
-        includeOrderManager: showOrderManagerColumn,
+        includeOrderManager: officeBatchListExcel ? false : showOrderManagerColumn,
         includeManageNoAndApplicant: !officeBatchListExcel,
       });
       const catLabel = CATEGORY_LABEL[activeCategory] || '보관함';

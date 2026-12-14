@@ -109,16 +109,20 @@ type ProductionAuthLike = {
 };
 
 /**
- * 해당 leaf 메뉴 Access가 있는 라인의 category 목록.
- * null = 전체 허용(LV_1·메뉴 Master), [] = 해당 leaf Access 없음.
+ * 해당 leaf 메뉴 권한이 있는 라인의 category 목록.
+ * - 기본: Access 있는 라인 (조회·신청)
+ * - requireEditor: Edit 있는 라인만 (발주·검수·정산 쓰기) — 라인별 Edit 분리 유지
+ * null = 전체 허용(LV_1·메뉴 Master), [] = 해당 leaf 권한 없음.
  */
 export function resolveAccessibleProductionCategories(
   auth: ProductionAuthLike,
-  leaf: ProductionLineLeaf
+  leaf: ProductionLineLeaf,
+  options?: { requireEditor?: boolean }
 ): string[] | null {
   if (auth.permission?.myRole === 'LV_1' || auth.permission?.isMaster) {
     return null;
   }
+  const needEditor = Boolean(options?.requireEditor);
   const menus = Array.isArray(auth.allMenus) ? auth.allMenus : [];
   const units = Array.isArray(auth.unitsList) ? auth.unitsList : [];
   const userForPerm = {
@@ -130,14 +134,16 @@ export function resolveAccessibleProductionCategories(
   };
   const normalize = (p: string) => String(p || '').replace(/\/$/, '').toLowerCase();
   /** 경영 dashboard/archive Access → 부서 공용 API에서도 전 분류 조회 허용 */
-  for (const adminPath of [
-    '/production/custom/admin/dashboard',
-    '/production/custom/admin/archive',
-  ]) {
-    const menu = menus.find((m) => normalize(String(m.path || '')) === normalize(adminPath));
-    if (!menu) continue;
-    if (checkMenuPermission(userForPerm, menu, menus, units).hasAccess) {
-      return null;
+  if (!needEditor) {
+    for (const adminPath of [
+      '/production/custom/admin/dashboard',
+      '/production/custom/admin/archive',
+    ]) {
+      const menu = menus.find((m) => normalize(String(m.path || '')) === normalize(adminPath));
+      if (!menu) continue;
+      if (checkMenuPermission(userForPerm, menu, menus, units).hasAccess) {
+        return null;
+      }
     }
   }
   const allowed: string[] = [];
@@ -148,7 +154,11 @@ export function resolveAccessibleProductionCategories(
     );
     if (!menu) continue;
     const p = checkMenuPermission(userForPerm, menu, menus, units);
-    if (!p.hasAccess) continue;
+    if (needEditor) {
+      if (!p.isEditor) continue;
+    } else if (!p.hasAccess) {
+      continue;
+    }
     const cat = PRODUCTION_LINE_CATEGORY[line];
     if (cat) allowed.push(cat);
   }

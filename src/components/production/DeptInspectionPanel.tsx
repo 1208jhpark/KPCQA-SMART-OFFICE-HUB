@@ -356,7 +356,8 @@ export default function DeptInspectionPanel() {
 
   const fetchVendors = useCallback(async () => {
     try {
-      const res = await fetch(`/api/production/custom/admin/vendors?t=${Date.now()}`, {
+      const cat = lockedCategory ? `category=${encodeURIComponent(lockedCategory)}&` : '';
+      const res = await fetch(`/api/production/custom/admin/vendors?${cat}t=${Date.now()}`, {
         cache: 'no-store',
       });
       if (!res.ok) return;
@@ -375,7 +376,7 @@ export default function DeptInspectionPanel() {
     } catch {
       /* ignore */
     }
-  }, []);
+  }, [lockedCategory]);
 
   const fetchData = useCallback(async (): Promise<OrderBatch[]> => {
     setLoading(true);
@@ -1443,6 +1444,9 @@ export default function DeptInspectionPanel() {
 
   const handleCreateVendor = async () => {
     if (!vendorForm.label.trim()) return alert('업체명을 입력하세요.');
+    if (!lockedCategory) {
+      return alert('라인 정보가 없습니다. 페이지를 새로고침해 주세요.');
+    }
     try {
       const res = await fetch('/api/production/custom/admin/vendors', {
         method: 'POST',
@@ -1452,6 +1456,7 @@ export default function DeptInspectionPanel() {
           managerName: vendorForm.managerName.trim(),
           email: vendorForm.email.trim(),
           items: vendorForm.items.trim(),
+          category: lockedCategory,
         }),
       });
       const payload = await res.json().catch(() => ({}));
@@ -1488,6 +1493,7 @@ export default function DeptInspectionPanel() {
           managerName: vendorForm.managerName.trim(),
           email: vendorForm.email.trim(),
           items: vendorForm.items.trim(),
+          category: lockedCategory || undefined,
         }),
       });
       const payload = await res.json().catch(() => ({}));

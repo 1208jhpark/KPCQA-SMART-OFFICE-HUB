@@ -1210,11 +1210,15 @@ model ProductionVendorMaster {
   contact      String   @default("")
   email        String   @default("")
   items        String   @default("") // 주요 제작 품목/비고
-  /// 우선 연결 품목 (SIGN/JEBON/PRINT/OFFICE_SUPPLIES) — 품목당 1개 업체만 지정
+  /// 소속 라인 (SIGN/JEBON/PRINT/OFFICE_SUPPLIES) — 라인별 apply에서 각각 관리
+  category     String   @default("")
+  /// 해당 라인 기본 업체 (category와 같을 때) — 라인당 1개
   priorityCategory String @default("")
   isActive     Boolean  @default(true)
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
+
+  @@index([category, isActive])
 }
 
 /// 부서별 제작 외주 메일 양식 (검수 화면 업체 메일 발송)

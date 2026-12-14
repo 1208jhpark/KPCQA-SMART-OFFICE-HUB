@@ -31,20 +31,21 @@ const nextConfig: NextConfig = {
         destination: '/api/equipment/it/:path*',
         permanent: false,
       },
-      // 제작물 코너: /asset/production → /production/custom (알람·북마크 구주소)
+      // 제작물 코너: /asset/production → /production (알람·북마크 구주소)
+      // my-orders 통합 신청은 라인별(sign/bind/print/dept-master)로 분리됨
       {
         source: '/asset/production/apply/history',
-        destination: '/production/custom/my-orders/history',
+        destination: '/production/dashboard',
         permanent: false,
       },
       {
         source: '/asset/production/apply/request',
-        destination: '/production/custom/my-orders/request',
+        destination: '/production/dashboard',
         permanent: false,
       },
       {
         source: '/asset/production/apply',
-        destination: '/production/custom/my-orders',
+        destination: '/production/dashboard',
         permanent: false,
       },
       {

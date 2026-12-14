@@ -73,8 +73,8 @@ const HIST_STATUS_CHIP_STYLE = {
   },
 } as const;
 
-/** 사무용품 이력 — 공정상태 문구와 동일 칩 */
-const OFFICE_HIST_STATUS_CHIPS: {
+/** 부서 이력 공통 — 실제 공정상태 단계 (사무용품과 동일) */
+const PROCESS_HIST_STATUS_CHIPS: {
   id: HistStatusFilter;
   label: string;
   hint: string;
@@ -108,58 +108,19 @@ const OFFICE_HIST_STATUS_CHIPS: {
   {
     id: 'RECEIVE_WAIT',
     label: '물품수령대기',
-    hint: '발주메일 송부완료 후 ~ 명세대조 이관 전',
+    hint: '발주메일 송부 후 인증원 물품 수령 검수 단계  ~ 명세대조 이관 전',
     ...HIST_STATUS_CHIP_STYLE.receiveWait,
   },
   {
     id: 'STATEMENT_WAIT',
     label: '명세대조대기',
-    hint: '명세대조로 보내기 완료',
+    hint: '경영기획센터에서 공유한 거래명세서와 명세내역을 대조',
     ...HIST_STATUS_CHIP_STYLE.statementWait,
   },
   {
     id: 'DONE',
     label: '완료',
-    hint: '관리자 대시보드 보관함 이동 처리 완료',
-    ...HIST_STATUS_CHIP_STYLE.done,
-  },
-];
-
-const LEGACY_HIST_STATUS_CHIPS: {
-  id: HistStatusFilter;
-  label: string;
-  hint: string;
-  idle: string;
-  active: string;
-}[] = [
-  {
-    id: 'ALL',
-    label: '전체보기',
-    hint: '반려를 제외한 전체 공정',
-    ...HIST_STATUS_CHIP_STYLE.all,
-  },
-  {
-    id: 'APPLY',
-    label: '신청',
-    hint: '신청대기, 묶음신청대기',
-    ...HIST_STATUS_CHIP_STYLE.pending,
-  },
-  {
-    id: 'WAIT_ORDER',
-    label: '발주대기',
-    hint: '발주대기',
-    ...HIST_STATUS_CHIP_STYLE.waitOrder,
-  },
-  {
-    id: 'DISPATCH',
-    label: '발주진행',
-    hint: '발주전송',
-    ...HIST_STATUS_CHIP_STYLE.receiveWait,
-  },
-  {
-    id: 'DONE',
-    label: '완료',
-    hint: '물품수령완료 · 발주전송(고객사직발송)',
+    hint: '명세내역 확인되어 경영기획센터 관리자가 완료처리한 상태(완료보관함)',
     ...HIST_STATUS_CHIP_STYLE.done,
   },
 ];
@@ -180,17 +141,22 @@ function isMasterSettledArchived(options?: Record<string, unknown> | null): bool
 function matchHistStatusFilter(
   item: {
     status?: string;
+    category?: string;
     options?: Record<string, unknown> | null;
     isArchived?: boolean | null;
   },
-  filter: HistStatusFilter,
-  officeMode = false
+  filter: HistStatusFilter
 ): boolean {
   if (filter === 'ALL') return true;
   const status = String(item.status || '');
   const opts = (item.options || {}) as Record<string, unknown>;
   const archived = Boolean(item.isArchived);
   const masterSettled = isMasterSettledArchived(opts);
+  const directShip = isCustomerDirectShip({
+    category: item.category,
+    options: opts,
+  });
+  const dispatched = isVendorDispatched(opts);
 
   if (filter === 'PENDING') return status === PRODUCTION_STATUS.PENDING;
   if (filter === 'ACCEPTED') return status === PRODUCTION_STATUS.ACCEPTED;
@@ -198,24 +164,31 @@ function matchHistStatusFilter(
     return status === PRODUCTION_STATUS.PENDING || status === PRODUCTION_STATUS.ACCEPTED;
   }
   if (filter === 'WAIT_ORDER') {
-    return status === PRODUCTION_STATUS.ORDERED && !isVendorDispatched(opts);
+    return status === PRODUCTION_STATUS.ORDERED && !dispatched;
   }
   if (filter === 'RECEIVE_WAIT') {
-    if (status === PRODUCTION_STATUS.ORDERED && isVendorDispatched(opts)) return true;
-    if (status === PRODUCTION_STATUS.VERIFIED && !archived && !masterSettled) return true;
+    /** 인증원 수령만 — 고객사 직발송은 수령 대기 없음 */
+    if (directShip || masterSettled) return false;
+    if (status === PRODUCTION_STATUS.ORDERED && dispatched) return true;
+    if (status === PRODUCTION_STATUS.VERIFIED && !archived) return true;
     return false;
   }
   if (filter === 'STATEMENT_WAIT') {
-    return status === PRODUCTION_STATUS.VERIFIED && archived && !masterSettled;
+    if (masterSettled) return false;
+    /** 고객사 직발송: 발주확정(또는 자동 수령완료) 후 바로 명세대조대기 */
+    if (directShip) {
+      if (status === PRODUCTION_STATUS.VERIFIED) return true;
+      if (status === PRODUCTION_STATUS.ORDERED && dispatched) return true;
+      return false;
+    }
+    /** 인증원 수령: 명세대조로 보낸 뒤 */
+    return status === PRODUCTION_STATUS.VERIFIED && archived;
   }
   if (filter === 'DISPATCH') {
-    return status === PRODUCTION_STATUS.ORDERED && isVendorDispatched(opts);
+    return status === PRODUCTION_STATUS.ORDERED && dispatched;
   }
   if (filter === 'DONE') {
-    if (officeMode) {
-      return status === PRODUCTION_STATUS.VERIFIED && masterSettled;
-    }
-    return status === PRODUCTION_STATUS.VERIFIED;
+    return status === PRODUCTION_STATUS.VERIFIED && masterSettled;
   }
   return true;
 }
@@ -238,11 +211,6 @@ function getApplyHistoryStatusDisplay(item: {
 }) {
   const opts = (item.options || {}) as Record<string, unknown>;
   const status = String(item.status || '');
-  const isOffice = String(item.category || '').toUpperCase() === 'OFFICE_SUPPLIES';
-  const isDirectShipDone =
-    !isOffice &&
-    status === PRODUCTION_STATUS.VERIFIED &&
-    isCustomerDirectShip({ category: item.category, options: opts });
   return {
     label: productionStatusLabel(
       status,
@@ -252,7 +220,6 @@ function getApplyHistoryStatusDisplay(item: {
       Boolean(item.isArchived)
     ),
     className: productionStatusTextClass(status, opts, item.category),
-    isDirectShipDone,
   };
 }
 
@@ -496,9 +463,7 @@ export default function DeptHistoryPanel() {
     [lockedCategory]
   );
   const isOfficeHistory = lockedCategory === 'OFFICE_SUPPLIES';
-  const histStatusChips = isOfficeHistory
-    ? OFFICE_HIST_STATUS_CHIPS
-    : LEGACY_HIST_STATUS_CHIPS;
+  const histStatusChips = PROCESS_HIST_STATUS_CHIPS;
 
   const [requests, setRequests] = useState<ProductionRequestRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -508,6 +473,9 @@ export default function DeptHistoryPanel() {
   const [histMonth, setHistMonth] = useState('ALL');
   const [histPage, setHistPage] = useState(1);
   const [histStatusFilter, setHistStatusFilter] = useState<HistStatusFilter>('ALL');
+  /** 현판·제본·기타 — 신청자·프로젝트명(관리용 제목) 검색 (사무용품 제외) */
+  const [histSearchApplicant, setHistSearchApplicant] = useState('');
+  const [histSearchTitle, setHistSearchTitle] = useState('');
   const [detailItem, setDetailItem] = useState<ProductionRequestRow | null>(null);
   const [orderFileBusyId, setOrderFileBusyId] = useState<string | null>(null);
   const [selectedOrderBusy, setSelectedOrderBusy] = useState(false);
@@ -624,21 +592,39 @@ export default function DeptHistoryPanel() {
     for (const row of histDisplayBase) {
       for (const chip of histStatusChips) {
         if (chip.id === 'ALL') continue;
-        if (matchHistStatusFilter(row.item, chip.id, isOfficeHistory)) {
+        if (matchHistStatusFilter(row.item, chip.id)) {
           counts[chip.id] = (counts[chip.id] || 0) + 1;
           break;
         }
       }
     }
     return counts;
-  }, [histDisplayBase, histStatusChips, isOfficeHistory]);
+  }, [histDisplayBase, histStatusChips]);
 
   const histFiltered = useMemo(() => {
+    const nameQ = histSearchApplicant.trim().toLowerCase();
+    const titleQ = histSearchTitle.trim().toLowerCase();
     return histDisplayBase.filter((row) => {
       if (histCategory !== 'ALL' && row.item.category !== histCategory) return false;
-      return matchHistStatusFilter(row.item, histStatusFilter, isOfficeHistory);
+      if (!matchHistStatusFilter(row.item, histStatusFilter)) return false;
+      if (!isOfficeHistory) {
+        if (nameQ && !String(row.item.userName || '').toLowerCase().includes(nameQ)) {
+          return false;
+        }
+        if (titleQ && !String(row.item.title || '').toLowerCase().includes(titleQ)) {
+          return false;
+        }
+      }
+      return true;
     });
-  }, [histDisplayBase, histCategory, histStatusFilter, isOfficeHistory]);
+  }, [
+    histDisplayBase,
+    histCategory,
+    histStatusFilter,
+    isOfficeHistory,
+    histSearchApplicant,
+    histSearchTitle,
+  ]);
 
   const histTotalPages = Math.max(1, Math.ceil(histFiltered.length / ITEMS_PER_PAGE));
   const histPaginated = histFiltered.slice(
@@ -649,7 +635,14 @@ export default function DeptHistoryPanel() {
   useEffect(() => {
     setHistPage(1);
     setSelectedIds(new Set());
-  }, [histCategory, histYear, histMonth, histStatusFilter]);
+  }, [
+    histCategory,
+    histYear,
+    histMonth,
+    histStatusFilter,
+    histSearchApplicant,
+    histSearchTitle,
+  ]);
 
   useEffect(() => {
     if (histPage > histTotalPages) setHistPage(histTotalPages);
@@ -696,9 +689,7 @@ export default function DeptHistoryPanel() {
     const rows = selected.map(({ row, no }) => {
       const item = row.item;
       const statusDisp = getApplyHistoryStatusDisplay(item);
-      const statusLabel = statusDisp.isDirectShipDone
-        ? '발주전송 (고객사직발송)'
-        : statusDisp.label;
+      const statusLabel = statusDisp.label;
       const actionLabel = isApplyWaitStage(item.status)
         ? '원문보기'
         : isInspectionOrLater(item.status)
@@ -830,8 +821,8 @@ export default function DeptHistoryPanel() {
                 {lockedCategory === 'OFFICE_SUPPLIES'
                   ? '신청·접수는 관리번호, 묶음발주 이후는 발주번호로 합산해 봅니다.'
                   : lockedCategory
-                    ? '신청부터 정산보관 이관까지 공정상태별로 조회합니다.'
-                    : '4개 분류철을 통합 검색하고, 공정상태별로 조회합니다.'}
+                    ? '신청대기부터 완료까지 실제 공정상태별로 조회합니다.'
+                    : '4개 분류철을 통합 검색하고, 실제 공정상태별로 조회합니다.'}
               </p>
             </div>
 
@@ -864,13 +855,13 @@ export default function DeptHistoryPanel() {
                       {histStatusChips
                         .filter((c) => c.id !== 'ALL')
                         .map((chip) => (
-                          <li key={chip.id} className="flex items-start gap-2">
+                          <li key={chip.id} className="flex items-center gap-2">
                             <span
-                              className={`shrink-0 inline-flex items-center px-3.5 py-2 rounded-lg text-xs font-medium border min-h-10 ${chip.idle}`}
+                              className={`shrink-0 inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-medium border leading-tight ${chip.idle}`}
                             >
                               {chip.label}
                             </span>
-                            <span className="pt-2 leading-snug">{chip.hint}</span>
+                            <span className="leading-snug">{chip.hint}</span>
                           </li>
                         ))}
                     </ul>
@@ -904,6 +895,34 @@ export default function DeptHistoryPanel() {
               </div>
 
               <div className="flex items-center justify-end gap-2 flex-wrap">
+                {!isOfficeHistory ? (
+                  <>
+                    <label className="flex items-center gap-2 h-10 bg-white px-3 rounded-lg border border-slate-200 shadow-sm min-w-[10rem]">
+                      <span className="text-xs font-medium text-slate-400 whitespace-nowrap">
+                        신청자
+                      </span>
+                      <input
+                        type="search"
+                        value={histSearchApplicant}
+                        onChange={(e) => setHistSearchApplicant(e.target.value)}
+                        placeholder="이름 검색"
+                        className="w-28 sm:w-36 text-sm font-medium text-slate-800 outline-none bg-transparent"
+                      />
+                    </label>
+                    <label className="flex items-center gap-2 h-10 bg-white px-3 rounded-lg border border-slate-200 shadow-sm min-w-[12rem]">
+                      <span className="text-xs font-medium text-slate-400 whitespace-nowrap">
+                        프로젝트명
+                      </span>
+                      <input
+                        type="search"
+                        value={histSearchTitle}
+                        onChange={(e) => setHistSearchTitle(e.target.value)}
+                        placeholder="제목 검색"
+                        className="w-32 sm:w-44 text-sm font-medium text-slate-800 outline-none bg-transparent"
+                      />
+                    </label>
+                  </>
+                ) : null}
                 <div className="flex items-center gap-2.5 h-10 bg-white px-3.5 rounded-lg border border-slate-200 shadow-sm">
                   <span className="text-xs font-medium text-slate-400 whitespace-nowrap">연도</span>
                   <select
@@ -952,7 +971,7 @@ export default function DeptHistoryPanel() {
               const count = histDisplayBase.filter(
                 (row) =>
                   row.item.category === cat.id &&
-                  matchHistStatusFilter(row.item, histStatusFilter, isOfficeHistory)
+                  matchHistStatusFilter(row.item, histStatusFilter)
               ).length;
               return (
                 <button
@@ -976,7 +995,7 @@ export default function DeptHistoryPanel() {
             {!lockedCategory && (() => {
               const active = histCategory === 'ALL';
               const count = histDisplayBase.filter((row) =>
-                matchHistStatusFilter(row.item, histStatusFilter, isOfficeHistory)
+                matchHistStatusFilter(row.item, histStatusFilter)
               ).length;
               return (
                 <button
@@ -1224,22 +1243,11 @@ export default function DeptHistoryPanel() {
                               {processedLabel || <span className="text-slate-300">-</span>}
                             </td>
                             <td className="px-2 text-center">
-                              {statusDisp.isDirectShipDone ? (
-                                <span
-                                  className={`inline-flex flex-col items-center leading-tight font-medium whitespace-nowrap ${statusDisp.className}`}
-                                >
-                                  <span className="whitespace-nowrap">발주전송</span>
-                                  <span className="text-[10px] font-medium whitespace-nowrap normal-case tracking-normal">
-                                    (고객사직발송)
-                                  </span>
-                                </span>
-                              ) : (
-                                <span
-                                  className={`font-medium whitespace-nowrap ${statusDisp.className}`}
-                                >
-                                  {statusDisp.label}
-                                </span>
-                              )}
+                              <span
+                                className={`font-medium whitespace-nowrap ${statusDisp.className}`}
+                              >
+                                {statusDisp.label}
+                              </span>
                             </td>
                           </tr>
                         );
