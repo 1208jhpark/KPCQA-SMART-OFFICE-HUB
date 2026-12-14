@@ -108,6 +108,8 @@ export function resolveProdMailShortcutUrl(raw?: string | null): string {
 export function resolveProdMailSubjectTemplate(raw?: string | null): string {
   const t = String(raw || '')
     .replace(/^\[제작물\s?발주\]\s*/u, '')
+    .replace(/\r\n|\r|\n/g, ' ')
+    .replace(/\s+/g, ' ')
     .trim();
   return t || DEFAULT_PROD_MAIL_SUBJECT;
 }

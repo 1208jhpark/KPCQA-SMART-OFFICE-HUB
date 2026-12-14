@@ -12,6 +12,10 @@ const READ_PATHS = [
   '/asset/businesscard/master/archive',
   '/production/custom/my-orders/request',
   '/production/custom/my-orders/history',
+  '/production/custom/dept-master/apply',
+  '/production/custom/sign/apply',
+  '/production/custom/bind/apply',
+  '/production/custom/print/apply',
 ];
 const WRITE_PATH = '/asset/businesscard/master/requests';
 

@@ -2,7 +2,7 @@
 
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import type { StatementFileRecord } from '@/app/api/production/custom/admin/statement-file/route';
 import * as XLSX from 'xlsx';
 import { getKSTDateString, getKSTNowYearMonth, getKSTYearMonthParts } from '@/utils/dateUtils';
@@ -37,9 +37,12 @@ import {
   type OfficeQuoteLine,
 } from '@/lib/production-office-statement-match';
 import { downloadOfficeOrderFileBundle } from '@/lib/production-office-order-bundle';
+import {
+  productionLineLockedCategory,
+  productionLinePath,
+  resolveProductionLine,
+} from '@/lib/production-line';
 
-const DEPT_SETTLEMENT_MENU_PATH = '/production/custom/dept-master/settlement';
-const DEPT_ARCHIVE_MENU_PATH = '/production/custom/dept-master/archive';
 const MASTER_MENU_PATH = '/production/custom/admin/dashboard';
 const DEPT_SETTLEMENT_API_PATH = '/api/production/custom/dept-master/settlement';
 const DEPT_ARCHIVE_API_PATH = '/api/production/custom/dept-master/archive';
@@ -52,14 +55,22 @@ const HISTORY_CATEGORIES = [
   { id: 'SIGN', label: '현판/명판/상패', icon: '📛' },
   { id: 'JEBON', label: '제본', icon: '📚' },
   { id: 'PRINT', label: '기타 제작물', icon: '📜' },
-  { id: 'OFFICE_SUPPLIES', label: '사무문구류', icon: '📎' },
+  { id: 'OFFICE_SUPPLIES', label: '사무용품', icon: '📎' },
 ];
+
+/** 마스터 대장 칩: 사무용품 → 현판 → 제본 → 기타제작물 */
+const MASTER_HISTORY_CATEGORY_ORDER = [
+  'OFFICE_SUPPLIES',
+  'SIGN',
+  'JEBON',
+  'PRINT',
+] as const;
 
 const CATEGORY_LABEL: Record<string, string> = {
   SIGN: '현판/명판/상패',
   JEBON: '제본',
   PRINT: '기타 제작물',
-  OFFICE_SUPPLIES: '사무문구류',
+  OFFICE_SUPPLIES: '사무용품',
 };
 
 type BatchItem = {
@@ -127,6 +138,27 @@ function getOfficeQuoteStats(item: BatchItem): {
     qtySum: lines.reduce((s, l) => s + (l.qty || 0), 0),
     amountSum: lines.reduce((s, l) => s + (l.supplyPrice || 0), 0),
   };
+}
+
+/** 발주서 파일과 동일: 코드(+단가) 같으면 수량·공급가 합산 */
+function mergeOfficeQuoteLinesByCode(lines: OfficeQuoteLine[]): OfficeQuoteLine[] {
+  const map = new Map<string, OfficeQuoteLine>();
+  const order: string[] = [];
+  for (const line of lines) {
+    const code = String(line.code || '').replace(/\s+/g, '').trim();
+    const name = String(line.productName || '').replace(/\s+/g, '').trim();
+    const price = Number(line.unitPrice) || 0;
+    const key = code ? `${code}|${price}` : `n:${name}|${price}`;
+    const prev = map.get(key);
+    if (prev) {
+      prev.qty += Number(line.qty) || 0;
+      prev.supplyPrice += Number(line.supplyPrice) || 0;
+    } else {
+      map.set(key, { ...line });
+      order.push(key);
+    }
+  }
+  return order.map((k) => map.get(k)!);
 }
 
 /** 묶음 총 수량 표시 — 사무문구는 견적 제품 수량 합 */
@@ -456,7 +488,7 @@ function formatBatchDisplayName(batchId: string, kind: ReturnType<typeof getBatc
   if (kind === 'sign') return `현판_${no}`;
   if (kind === 'jebon') return `제본_${no}`;
   if (kind === 'print') return `제작물_${no}`;
-  if (kind === 'office') return `사무문구류_${no}`;
+  if (kind === 'office') return `사무용품_${no}`;
   return no;
 }
 
@@ -486,7 +518,7 @@ function formatBatchExcelBaseName(
   if (opts?.sign) return `현판_발주서_${no}`;
   if (opts?.jebon) return `제본_발주서_${no}`;
   if (opts?.print) return `기타제작_발주서_${no}`;
-  if (opts?.office) return `사무문구류_${no}`;
+  if (opts?.office) return `사무용품_${no}`;
   return `제작물_${no}`;
 }
 
@@ -574,9 +606,24 @@ export default function DeptArchivePanel(props: DeptArchivePanelProps) {
 }
 
 function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
+  const pathname = usePathname();
+  const productionLine = resolveProductionLine(pathname);
+  const lockedCategory = productionLineLockedCategory(pathname);
   const isMasterDashboard = variant === 'master';
   const isMasterArchive = variant === 'master-archive';
   const isDeptArchive = variant === 'dept-archive';
+  const visibleCategories = useMemo(() => {
+    if (lockedCategory) {
+      return HISTORY_CATEGORIES.filter((c) => c.id === lockedCategory);
+    }
+    if (isMasterDashboard || isMasterArchive) {
+      const byId = new Map(HISTORY_CATEGORIES.map((c) => [c.id, c]));
+      return MASTER_HISTORY_CATEGORY_ORDER.map((id) => byId.get(id)).filter(
+        (c): c is (typeof HISTORY_CATEGORIES)[number] => Boolean(c)
+      );
+    }
+    return HISTORY_CATEGORIES;
+  }, [lockedCategory, isMasterDashboard, isMasterArchive]);
   /** admin/dept 보관함 공통 — admin archive 표 레이아웃 (부서는 API 스코프로 자기 부서만) */
   const isArchiveBoard = isMasterArchive || isDeptArchive;
   const isSettledArchiveView = isArchiveBoard;
@@ -601,8 +648,8 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
   const showArchiveAmountColumn = isArchiveBoard;
   /** 마스터 보관함만: 처리자·완료처리일자 */
   const showArchiveMetaColumns = isMasterArchive;
-  /** 신청 상세 펼침 */
-  const canExpandBatchDetail = true;
+  /** 부서 보관함(sign/bind archive)은 발주담당자 비표시 — 경영(마스터)만 */
+  const showOrderManagerColumn = !isDeptArchive;
   const isMaster = isMasterDashboard || isMasterArchive;
   /** 검수·정산·보관함: 선택 분류 칩 색을 대장 헤더에 반영 */
   const useCategoryBoardBar =
@@ -612,8 +659,9 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
     : isMasterDashboard
       ? MASTER_MENU_PATH
       : isDeptArchive
-        ? DEPT_ARCHIVE_MENU_PATH
-        : DEPT_SETTLEMENT_MENU_PATH;
+        ? productionLinePath(productionLine, 'archive')
+        : productionLinePath(productionLine, 'settlement');
+  const inspectionPath = productionLinePath(productionLine, 'inspection');
   const apiPath = isMaster
     ? MASTER_API_PATH
     : isDeptArchive
@@ -631,10 +679,18 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
   const [currentUser, setCurrentUser] = useState<any>(null);
   const [interfaceConfig, setInterfaceConfig] = useState<any>(null);
   const [activeCategory, setActiveCategory] = useState(() => {
+    if (lockedCategory) return lockedCategory;
     const cat = String(searchParams?.get('category') || '').trim().toUpperCase();
     if (HISTORY_CATEGORIES.some((c) => c.id === cat)) return cat;
     return 'SIGN';
   });
+  /** 신청 상세 펼침 — 정산 전체·사무문구(마스터·보관함)는 수기 대조와 중복이라 펼침 없음 */
+  const canExpandBatchDetail =
+    !isDeptSettlement &&
+    !(
+      (isMasterDashboard || isArchiveBoard) &&
+      activeCategory === 'OFFICE_SUPPLIES'
+    );
   const [selectedYear, setSelectedYear] = useState(() => String(getKSTNowYearMonth().year));
   // 명세대조·마스터 대시보드·보관함: 월 전체
   // (명세 도착월 ≠ 발주완료월인 경우가 많아 접속월 기본이면 누락됨)
@@ -676,6 +732,39 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
       ),
     [batches, selectedBatchIds]
   );
+
+  /** 부서 정산: 거래명세표 엑셀에서 우리 부서 탭만 — 부서명 우선(본부는 폴백) */
+  const officeDeptSheetHints = useMemo(() => {
+    if (!isDeptSettlement) return undefined;
+    const deptNames = new Set<string>();
+    const deptHeads = new Set<string>();
+    const source =
+      selectedBatchesForCompare.length > 0 ? selectedBatchesForCompare : batches;
+    for (const b of source) {
+      for (const d of b.depts || []) {
+        const t = String(d || '').trim();
+        if (t) deptNames.add(t);
+      }
+      for (const h of b.deptHeads || []) {
+        const t = String(h || '').trim();
+        if (t) deptHeads.add(t);
+      }
+      for (const item of b.items || []) {
+        const name = String(item.deptName || '').trim();
+        const head = String(item.deptHead || '').trim();
+        if (name) deptNames.add(name);
+        if (head) deptHeads.add(head);
+      }
+    }
+    const userDept = String(
+      currentUser?.deptName || currentUser?.department || currentUser?.dept || ''
+    ).trim();
+    if (userDept) deptNames.add(userDept);
+    // 본부명만 넣으면 여러 탭에 약하게 걸려 타부서까지 잡힘 → 부서명 우선
+    if (deptNames.size > 0) return Array.from(deptNames);
+    if (deptHeads.size > 0) return Array.from(deptHeads);
+    return undefined;
+  }, [isDeptSettlement, selectedBatchesForCompare, batches, currentUser]);
 
   const openCompareModal = () => {
     if (isDeptSettlement && !statementPublished) {
@@ -735,11 +824,15 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
     }
   };
 
-  /** 부서 정산: Access. 마스터 대시보드 비용·확정·명세 보드: Edit. 보관함: Edit */
+  /**
+   * apply/history/archive = Access.
+   * order/inspection/settlement(부서 정산)·마스터 대시보드 처리 = Edit.
+   * 보관함은 조회·엑셀 등 Access (영구삭제는 canPurgeLv1).
+   */
   const canEdit = useMemo(() => {
-    if (isDeptSettlement) return true;
+    if (isArchiveBoard) return true;
     return resolveInterfaceEditState(currentUser, interfaceConfig).isEditor;
-  }, [currentUser, interfaceConfig, isDeptSettlement]);
+  }, [currentUser, interfaceConfig, isArchiveBoard]);
   /** 정산완료 아카이브 영구삭제 — 시스템 LV_1만 (메뉴 Master 제외) */
   const canPurgeLv1 = useMemo(() => isSystemLv1User(currentUser), [currentUser]);
   const [purgingBatches, setPurgingBatches] = useState(false);
@@ -1068,7 +1161,14 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
         alert(data.error || data.message || '보관함 내역을 불러오지 못했습니다.');
         setBatches([]);
       } else {
-        setBatches(Array.isArray(data.batches) ? data.batches : []);
+        const rows = Array.isArray(data.batches) ? data.batches : [];
+        setBatches(
+          lockedCategory
+            ? rows.filter((b: ArchiveBatch) =>
+                (b.items || []).some((i) => i.category === lockedCategory)
+              )
+            : rows
+        );
       }
       if (meRes?.ok) setCurrentUser(await meRes.json());
       if (ifaceRes?.ok) {
@@ -1088,7 +1188,7 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
     } finally {
       setLoading(false);
     }
-  }, [apiListUrl, menuPath, isMaster]);
+  }, [apiListUrl, menuPath, isMaster, lockedCategory]);
 
   useEffect(() => {
     fetchData();
@@ -1104,23 +1204,18 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
     fetchStatementPublish(activeCategory);
   }, [activeCategory, fetchConfirmRequest, fetchStatementPublish, isSettledArchiveView]);
 
-  /** 검수→명세대조 이동 시 ?category= 로 해당 분류 탭 오픈 */
+  /** 검수→명세대조 이동 시 ?category= 로 해당 분류 탭 오픈 (라인 고정 분류 우선) */
   useEffect(() => {
+    if (lockedCategory) {
+      setActiveCategory(lockedCategory);
+      return;
+    }
     if (!isDeptSettlement) return;
     const cat = String(searchParams?.get('category') || '').trim().toUpperCase();
     if (HISTORY_CATEGORIES.some((c) => c.id === cat) && cat !== activeCategory) {
       setActiveCategory(cat);
     }
-  }, [searchParams, isDeptSettlement]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  /** 검수→명세대조 이동 시 ?category= 로 해당 분류 탭 오픈 */
-  useEffect(() => {
-    if (!isDeptSettlement) return;
-    const cat = String(searchParams?.get('category') || '').trim().toUpperCase();
-    if (HISTORY_CATEGORIES.some((c) => c.id === cat) && cat !== activeCategory) {
-      setActiveCategory(cat);
-    }
-  }, [searchParams, isDeptSettlement]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [searchParams, isDeptSettlement, lockedCategory]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     setCurrentPage(1);
@@ -1478,8 +1573,8 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
       if (result.excelCount > 0) {
         bits.push(
           result.aggregated
-            ? `엑셀 ${result.excelCount}건 → 부서 발주서 + 인원별 취합 + 이름별 탭`
-            : `엑셀 ${result.excelCount}건 → 이름별 탭 (품명/수량 제목행을 찾지 못해 취합 탭은 생략)`
+            ? `엑셀 ${result.excelCount}건 → 취합 발주서 1탭`
+            : `엑셀 ${result.excelCount}건 → 취합 실패(발주서 형식 확인)`
         );
       }
       const warn = result.warnings.length ? `\n${result.warnings.join('\n')}` : '';
@@ -1569,7 +1664,7 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
         exportItems.map((r) => ({ ...r, batchId: batch.id }))
       );
       if (officeRows.length === 0) {
-        return alert('다운로드할 사무문구류 데이터가 없습니다.');
+        return alert('다운로드할 사무용품 데이터가 없습니다.');
       }
       const ws = XLSX.utils.json_to_sheet(officeRows);
       const wb = XLSX.utils.book_new();
@@ -1607,7 +1702,6 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
 
   const handleSelectedArchiveExcel = async () => {
     if (!isArchiveBoard) return;
-    if (!canEdit) return alert('편집 권한(Edit)이 필요합니다.');
     if (selectedBatchIds.size === 0) {
       return alert('엑셀로 받을 묶음을 하단 표에서 체크해 주세요.');
     }
@@ -1623,17 +1717,65 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
 
     const rows: Array<Record<ArchiveSelectedListHeader, string | number>> = [];
     let no = 1;
+    /** 사무용품 부서 보관함: 발주번호(묶음)당 금액 1행 — 품목 명세 전개 안 함 */
+    const officeBatchListExcel =
+      isDeptArchive && activeCategory === 'OFFICE_SUPPLIES';
     for (const batch of selected) {
       const kind = getBatchLabelKind(batch, activeCategory);
       const batchName = formatBatchDisplayName(batch.id, kind);
       const dispatched = batch.dispatchedAt ? getKSTDateString(batch.dispatchedAt) : '';
-      const manager = getBatchOrderManager(batch);
+      const manager = showOrderManagerColumn
+        ? getBatchOrderManager(batch)
+        : null;
       const managerLabel = manager
         ? [manager.deptName, manager.userName].filter(Boolean).join(' ')
         : '';
       const items = (batch.items || []).filter(
         (i) => activeCategory === 'ALL' || i.category === activeCategory
       );
+
+      if (officeBatchListExcel) {
+        const depts = Array.from(
+          new Set(
+            [
+              ...(batch.depts || []),
+              ...items.map((i) => i.deptName).filter(Boolean),
+            ].map((d) => String(d).trim()).filter(Boolean)
+          )
+        );
+        const applicants = Array.from(
+          new Set(items.map((i) => String(i.userName || '').trim()).filter(Boolean))
+        );
+        const titles = items
+          .map((i) => String(i.title || '').trim())
+          .filter(Boolean);
+        const titleLabel =
+          titles.length === 0
+            ? '-'
+            : titles.length === 1
+              ? titles[0]
+              : `${titles[0]} 외 ${titles.length - 1}건`;
+        const qty =
+          Number(batch.totalQuantity) > 0
+            ? Number(batch.totalQuantity)
+            : items.reduce((s, i) => s + (Number(i.quantity) || 0), 0);
+        rows.push({
+          NO: no++,
+          발주번호: dash(batchName),
+          분류: dash(CATEGORY_LABEL.OFFICE_SUPPLIES),
+          관리번호: items.length === 1 ? dash(items[0]?.postNumber) : `${items.length}건`,
+          소속부서: dash(depts.join(', ') || (batch.depts || []).join(', ')),
+          신청자: dash(applicants.join(', ')),
+          관리용제목: dash(titleLabel),
+          외주업체: dash((batch.vendors || []).join(', ')),
+          발주확정일: dash(dispatched),
+          발주담당자: showOrderManagerColumn ? dash(managerLabel) : '',
+          수량: qty,
+          명세확인금액: getBatchFinalAmount(batch),
+        });
+        continue;
+      }
+
       for (const item of items) {
         const itemVendor = String(
           (item.options as { vendor?: unknown } | null | undefined)?.vendor || ''
@@ -1663,7 +1805,9 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
           관리용제목: dash(item.title),
           외주업체: dash(vendors),
           발주확정일: dash(dispatched),
-          발주담당자: dash(managerLabel),
+          ...(showOrderManagerColumn
+            ? { 발주담당자: dash(managerLabel) }
+            : { 발주담당자: '' }),
         };
         if (officeLines.length > 0) {
           for (const line of officeLines) {
@@ -1700,7 +1844,10 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
     }
 
     try {
-      const buffer = await writeArchiveSelectedExcelBuffer(rows);
+      const buffer = await writeArchiveSelectedExcelBuffer(rows, {
+        includeOrderManager: showOrderManagerColumn,
+        includeManageNoAndApplicant: !officeBatchListExcel,
+      });
       const catLabel = CATEGORY_LABEL[activeCategory] || '보관함';
       await downloadExcelJsFile(
         buffer,
@@ -1930,7 +2077,7 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
       alert(data.message || '발주진행(검수) 화면으로 되돌렸습니다.');
       await fetchData();
       if (confirm('발주진행(검수) 화면으로 이동할까요?')) {
-        router.push('/production/custom/dept-master/inspection');
+        router.push(inspectionPath);
       }
     } catch {
       alert('서버와 통신할 수 없습니다.');
@@ -2395,7 +2542,7 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-1">
-              {HISTORY_CATEGORIES.map((cat) => {
+              {visibleCategories.map((cat) => {
                 const row = archiveCategoryAmountStats[cat.id] || {
                   amount: 0,
                   count: 0,
@@ -2435,7 +2582,7 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
             role="tablist"
             aria-label="제작 분류 필터"
           >
-          {HISTORY_CATEGORIES.map((cat) => {
+          {visibleCategories.map((cat) => {
             const active = activeCategory === cat.id;
             const badgeCount = categoryTabCounts[cat.id] ?? 0;
             return (
@@ -2468,24 +2615,17 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
           {isArchiveBoard && (
             <button
               type="button"
-              disabled={!canEdit}
               onClick={handleSelectedArchiveExcel}
               title={
-                !canEdit
-                  ? '편집 권한 필요'
-                  : selectedBatchIds.size === 0
-                    ? '하단 표에서 묶음을 체크한 뒤 엑셀로 받습니다'
-                    : `선택한 ${selectedBatchIds.size}묶음을 엑셀로 받습니다`
+                selectedBatchIds.size === 0
+                  ? '하단 표에서 묶음을 체크한 뒤 엑셀로 받습니다'
+                  : `선택한 ${selectedBatchIds.size}묶음을 엑셀로 받습니다`
               }
-              className={`mb-1 mr-1 h-8 px-3 rounded-lg text-[10px] font-medium whitespace-nowrap shadow-sm transition-all ${
-                !canEdit
-                  ? DISABLED_ACTION_BTN
-                  : 'bg-emerald-600 text-white hover:bg-emerald-700 border border-emerald-600'
-              }`}
+              className="mb-1 mr-1 h-8 px-3 rounded-lg text-[10px] font-medium whitespace-nowrap shadow-sm transition-all bg-emerald-600 text-white hover:bg-emerald-700 border border-emerald-600"
             >
               {selectedBatchIds.size > 0
-                ? `📥 선택 EXCEL 다운로드(${selectedBatchIds.size})(Edit)`
-                : '📥 선택 EXCEL 다운로드(Edit)'}
+                ? `📥 선택 EXCEL 다운로드(${selectedBatchIds.size})`
+                : '📥 선택 EXCEL 다운로드'}
             </button>
           )}
         </div>
@@ -2764,60 +2904,99 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                 )}
                 {(isDeptSettlement || isMasterDashboard) && (
                   <colgroup>
-                    {/* 신청/기본정보 50% · 발주정보~관리액션 50% (신청상세|발주서 세로선 = 표 정중앙) */}
-                    <col className="w-[4%]" />
-                    <col className="w-[16%]" />
-                    <col className="w-[7%]" />
-                    <col className="w-[23%]" />
-                    <col className="w-[8%]" />
-                    <col className="w-[7%]" />
-                    <col className="w-[7%]" />
-                    <col className="w-[11%]" />
-                    <col className="w-[11%]" />
-                    <col className="w-[6%]" />
+                    {isDeptSettlement ? (
+                      <>
+                        {/* NO · 발주번호 · 발주서 · 확정일 · 담당 · 검수 · 수기 · 관리 */}
+                        <col className="w-[4%]" />
+                        <col className="w-[18%]" />
+                        <col className="w-[18%]" />
+                        <col className="w-[10%]" />
+                        <col className="w-[10%]" />
+                        <col className="w-[18%]" />
+                        <col className="w-[18%]" />
+                        <col className="w-[4%]" />
+                      </>
+                    ) : canExpandBatchDetail ? (
+                      <>
+                        {/* 마스터(현판·제본·제작): 신청상세 펼침 유지 + 관리 액션 폭 */}
+                        <col className="w-[3%]" />
+                        <col className="w-[13%]" />
+                        <col className="w-[13%]" />
+                        <col className="w-[13%]" />
+                        <col className="w-[8%]" />
+                        <col className="w-[8%]" />
+                        <col className="w-[14.5%]" />
+                        <col className="w-[14.5%]" />
+                        <col className="w-[13%]" />
+                      </>
+                    ) : (
+                      <>
+                        {/* 마스터 사무문구: 신청상세 없음 */}
+                        <col className="w-[4%]" />
+                        <col className="w-[16%]" />
+                        <col className="w-[16%]" />
+                        <col className="w-[9%]" />
+                        <col className="w-[9%]" />
+                        <col className="w-[16%]" />
+                        <col className="w-[16%]" />
+                        <col className="w-[14%]" />
+                      </>
+                    )}
                   </colgroup>
                 )}
                 {isArchiveBoard && (
                   <colgroup>
-                    {/* 정산과 동일: 발주번호 16 · 생성일 7 · 신청상세 23 · 발주서 8 · 확정일 7 · 담당 7. 체크박스 3% 추가 */}
+                    {/* 선택·NO 고정 · 신청상세(제목) 넓게 · 발주서 좁게 · 확정일=신청일 정렬 */}
                     {showLeadingSelect && <col className="w-[3%]" />}
                     <col className="w-[4%]" />
-                    <col className="w-[16%]" />
-                    <col className="w-[7%]" />
-                    <col className="w-[23%]" />
-                    <col className="w-[8%]" />
-                    <col className="w-[7%]" />
-                    <col className="w-[7%]" />
+                    {canExpandBatchDetail ? (
+                      <>
+                        <col className="w-[18%]" />
+                        <col className="w-[24%]" />
+                        <col className="w-[10%]" />
+                        <col className="w-[12%]" />
+                        {showOrderManagerColumn && <col className="w-[10%]" />}
+                      </>
+                    ) : (
+                      <>
+                        <col />
+                        <col />
+                        <col />
+                        {showOrderManagerColumn && <col />}
+                      </>
+                    )}
                     {showArchiveMetaColumns ? (
                       <>
-                        <col className="w-[9%]" />
+                        <col className="w-[10%]" />
                         <col className="w-[8%]" />
                         <col className="w-[8%]" />
                       </>
                     ) : (
-                      <col className="w-[25%]" />
+                      <col className="w-[14%]" />
                     )}
                   </colgroup>
                 )}
-                <thead className="text-indigo-900 text-[10px] font-medium border-b border-indigo-200">
+                <thead className="text-indigo-900 text-[12px] font-medium border-b border-indigo-200">
                   {showGroupedSettlementTable && (
                     <tr>
                       <th
-                        colSpan={showLeadingSelect ? 5 : 4}
-                        className="bg-slate-100 text-slate-700 border-b border-r border-slate-300 font-medium text-center text-xs py-1.5 normal-case tracking-normal"
-                      >
-                        신청/기본정보
-                      </th>
-                      <th
-                        colSpan={3}
-                        className="bg-slate-100 text-slate-700 border-b border-r border-slate-300 font-medium text-center text-xs py-1.5 normal-case tracking-normal"
+                        colSpan={
+                          (showLeadingSelect ? 1 : 0) +
+                          1 + // NO
+                          1 + // 발주번호
+                          (canExpandBatchDetail ? 1 : 0) +
+                          1 + // 발주서
+                          1 + // 발주확정일
+                          (showOrderManagerColumn ? 1 : 0)
+                        }
+                        className="bg-slate-100 text-slate-700 border-b border-r border-slate-300 font-medium text-center text-[12px] py-1.5 normal-case tracking-normal"
                       >
                         발주정보
                       </th>
                       {!isArchiveBoard && (
                         <th
                           colSpan={2}
-                          className="bg-amber-50 text-amber-800 border-b border-r border-slate-300 font-medium text-center text-xs py-1.5 normal-case tracking-normal"
+                          className="bg-amber-50 text-amber-800 border-b border-r border-slate-300 font-medium text-center text-[12px] py-1.5 normal-case tracking-normal"
                         >
                           <div className="flex flex-col items-center gap-1 px-2">
                             <span>
@@ -2837,7 +3016,7 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                               title="파일 검수 또는 수기 대조 중 하나로 확정"
                             >
                               <div className="h-2.5 flex-1 rounded-l-full bg-amber-500/80" />
-                              <span className="shrink-0 text-[10px] font-medium text-amber-800 whitespace-nowrap">
+                              <span className="shrink-0 text-[12px] font-medium text-amber-800 whitespace-nowrap">
                                 또는
                               </span>
                               <div className="h-2.5 flex-1 bg-amber-500/80" />
@@ -2849,12 +3028,12 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                       {isArchiveBoard ? (
                         <th
                           colSpan={showArchiveMetaColumns ? 3 : 1}
-                          className="bg-indigo-50 text-indigo-700 border-b border-indigo-200 font-medium text-center text-xs py-1.5 normal-case tracking-normal"
+                          className="bg-indigo-50 text-indigo-700 border-b border-indigo-200 font-medium text-center text-[12px] py-1.5 normal-case tracking-normal"
                         >
                           명세 대조 완료
                         </th>
                       ) : (
-                        <th className="bg-slate-100 text-slate-700 border-b border-slate-300 font-medium text-center text-xs py-1.5 normal-case tracking-normal whitespace-nowrap">
+                        <th className="bg-slate-100 text-slate-700 border-b border-slate-300 font-medium text-center text-[12px] py-1.5 normal-case tracking-normal whitespace-nowrap">
                           관리 액션
                         </th>
                       )}
@@ -2902,21 +3081,17 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                     >
                       발주번호
                     </th>
+                    {!showGroupedSettlementTable && (
                     <th
                       className={`h-12 whitespace-nowrap ${
-                        likeSettlementCols
-                          ? 'px-2 text-left'
-                          : useArchiveLedgerTable || showGroupedSettlementTable
-                            ? 'px-1 text-center'
-                            : 'w-[120px] px-4 text-center'
+                        useArchiveLedgerTable
+                          ? 'px-1 text-center'
+                          : 'w-[120px] px-4 text-center'
                       }`}
                     >
-                      {showGroupedSettlementTable
-                        ? likeSettlementCols
-                          ? '발주 생성일'
-                          : '발주생성일'
-                        : '발주확정일'}
+                      발주확정일
                     </th>
+                    )}
                     {useArchiveLedgerTable && (
                       <>
                         <th className="h-12 px-1 text-left">외주업체</th>
@@ -2925,12 +3100,12 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                     )}
                     {canExpandBatchDetail && (
                       <th
-                        className={`h-12 text-left border-r border-slate-300 ${
+                        className={`h-12 text-center ${
                           likeSettlementCols
                             ? 'px-2'
                             : showGroupedSettlementTable
                               ? 'px-2 w-[180px]'
-                              : 'px-4 min-w-[120px] text-center'
+                              : 'px-4 min-w-[120px]'
                         }`}
                       >
                         신청 상세
@@ -2944,19 +3119,20 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                       }`}
                     >
                       <div className="flex flex-col items-center justify-center gap-0.5 leading-tight">
-                        {activeCategory === 'OFFICE_SUPPLIES' ? (
-                          <span className="whitespace-nowrap">견적서</span>
-                        ) : (
-                          <span className="whitespace-nowrap">발주서</span>
-                        )}
+                        <span className="whitespace-nowrap">발주서</span>
                       </div>
                     </th>
                     {showGroupedSettlementTable && (
-                      <th className="h-12 px-1 text-center whitespace-nowrap">
+                      <th
+                        className={`h-12 px-1 text-center whitespace-nowrap ${
+                          !showOrderManagerColumn ? 'border-r border-slate-300' : ''
+                        }`}
+                      >
                         발주확정일
                       </th>
                     )}
-                    {(showGroupedSettlementTable || useArchiveLedgerTable) && (
+                    {showOrderManagerColumn &&
+                      (showGroupedSettlementTable || useArchiveLedgerTable) && (
                       <th
                         className={`h-12 text-left px-1 ${
                           showGroupedSettlementTable && !useArchiveLedgerTable
@@ -2987,7 +3163,7 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                           <span className="inline-flex items-center justify-center gap-0.5 whitespace-nowrap">
                             명세서 업로드 검수
                             {isMasterDashboard && (
-                              <span className="text-[10px] font-medium text-indigo-700/80 normal-case tracking-normal">
+                              <span className="text-[12px] font-medium text-indigo-700/80 normal-case tracking-normal">
                                 (Edit)
                               </span>
                             )}
@@ -3005,7 +3181,7 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                                     ? '비교할 발주 묶음을 체크박스로 선택해 주세요'
                                     : `상단 등록 명세표와 선택 ${selectedBatchIds.size}건을 대조 검수합니다`
                             }
-                            className={`h-7 box-border inline-flex items-center justify-center px-2.5 text-[11px] font-medium rounded-lg whitespace-nowrap transition-colors ${
+                            className={`h-7 box-border inline-flex items-center justify-center px-2.5 text-[12px] font-medium rounded-lg whitespace-nowrap transition-colors ${
                               canEdit && settlementActionsEnabled
                                 ? 'bg-amber-500 hover:bg-amber-600 text-white'
                                 : DISABLED_ACTION_BTN
@@ -3037,7 +3213,7 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                         <div className="flex flex-col items-center justify-center gap-0.5 leading-tight">
                           <span className="whitespace-nowrap">명세표 수기 대조</span>
                           {isMasterDashboard && (
-                            <span className="text-[10px] font-medium text-indigo-700/80 normal-case tracking-normal whitespace-nowrap">
+                            <span className="text-[12px] font-medium text-indigo-700/80 normal-case tracking-normal whitespace-nowrap">
                               (Edit)
                             </span>
                           )}
@@ -3066,9 +3242,9 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                       </th>
                     )}
                     {isMasterDashboard && (
-                      <th className="h-12 px-0.5 text-center">
+                      <th className="h-12 px-1.5 text-center min-w-[10.5rem]">
                         <div className="flex flex-col items-center justify-center gap-0.5 leading-tight">
-                          <span className="whitespace-nowrap">명세대조 완료 처리</span>
+                          <span className="whitespace-nowrap">명세대조 완료 보관함 이동 처리</span>
                           <span className="text-[10px] font-medium text-indigo-700/80 normal-case tracking-normal whitespace-nowrap">
                             (Edit)
                           </span>
@@ -3077,17 +3253,22 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                     )}
                   </tr>
                 </thead>
-                <tbody className="bg-white divide-y divide-slate-100 text-[11px] font-medium text-slate-700">
+                <tbody className="bg-white divide-y divide-slate-100 text-[12px] font-medium text-slate-700">
                   {filteredBatches.length === 0 ? (
                     <tr>
                       <td
                         colSpan={
                           isArchiveBoard
                             ? (showBatchSelect ? 1 : 0) +
-                              7 +
+                              2 + // NO · 발주번호
+                              (canExpandBatchDetail ? 1 : 0) +
+                              2 + // 발주서 · 발주확정일
+                              (showOrderManagerColumn ? 1 : 0) +
                               (showArchiveAmountColumn ? 1 : 0) +
                               (showArchiveMetaColumns ? 2 : 0)
-                            : 10
+                            : canExpandBatchDetail
+                              ? 10
+                              : 8
                         }
                         className="p-16 text-center text-slate-400 text-[11px] font-medium"
                       >
@@ -3164,23 +3345,19 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                             >
                               {formatBatchDisplayName(batch.id, kind)}
                             </td>
+                            {!showGroupedSettlementTable && (
                             <td
                               className={`text-slate-800 whitespace-nowrap ${
-                                likeSettlementCols
-                                  ? 'px-2 text-left'
-                                  : ledgerCell
-                                    ? 'px-1 text-center'
-                                    : 'px-4 text-center'
+                                ledgerCell
+                                  ? 'px-1 text-center'
+                                  : 'px-4 text-center'
                               }`}
                             >
-                              {showGroupedSettlementTable
-                                ? batch.orderedAt
-                                  ? getKSTDateString(batch.orderedAt)
-                                  : '-'
-                                : batch.dispatchedAt
-                                  ? getKSTDateString(batch.dispatchedAt)
-                                  : '-'}
+                              {batch.dispatchedAt
+                                ? getKSTDateString(batch.dispatchedAt)
+                                : '-'}
                             </td>
+                            )}
                             {useArchiveLedgerTable && (
                               <>
                                 <td
@@ -3196,12 +3373,11 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                             )}
                             {canExpandBatchDetail && (
                               <td
-                                className={`text-left cursor-pointer border-r border-slate-200 min-w-0 ${
+                                className={`text-center cursor-pointer min-w-0 ${
                                   showGroupedSettlementTable ? 'px-2' : 'px-4'
                                 }`}
                                 onClick={() => toggleBatchExpand(batch.id)}
                                 title={[
-                                  (batch.vendors || []).join(', '),
                                   `${batch.items?.length || 0}건`,
                                   formatBatchQuantityLabel(batch),
                                 ]
@@ -3211,14 +3387,6 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                                 <span className="text-slate-700 underline underline-offset-2 whitespace-nowrap">
                                   상세보기({batch.items?.length || 0}건)
                                 </span>
-                                {(batch.vendors || []).join(', ') ? (
-                                  <p
-                                    className="text-[10px] text-slate-400 mt-0.5 truncate"
-                                    title={(batch.vendors || []).join(', ')}
-                                  >
-                                    {(batch.vendors || []).join(', ')}
-                                  </p>
-                                ) : null}
                               </td>
                             )}
                             <td
@@ -3240,10 +3408,10 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                                       type="button"
                                       disabled={busy}
                                       onClick={() => void handleOfficeQuoteDownload(batch)}
-                                      title="묶음 안 PDF는 합본, 엑셀은 이름별 탭 + 1번째 취합 시트로 받습니다."
-                                      className="h-7 box-border inline-flex items-center justify-center px-2.5 text-[11px] font-medium rounded-lg whitespace-nowrap transition-colors bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 disabled:opacity-60"
+                                      title="묶음 안 PDF는 합본, 엑셀은 취합 발주서 시트 1개만 받습니다."
+                                      className="h-7 box-border inline-flex items-center justify-center px-2.5 text-[12px] font-medium rounded-lg whitespace-nowrap transition-colors bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 disabled:opacity-60"
                                     >
-                                      {busy ? '취합 중…' : '📥 견적서 다운'}
+                                      {busy ? '취합 중…' : '발주서 보기'}
                                     </button>
                                   );
                                 }
@@ -3252,21 +3420,28 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                                     type="button"
                                     onClick={() => void handleBatchExcel(batch)}
                                     title="발주서 엑셀 다운로드"
-                                    className="h-7 box-border inline-flex items-center justify-center px-2.5 text-[11px] font-medium rounded-lg whitespace-nowrap transition-colors bg-white hover:bg-slate-50 text-slate-700 border border-slate-200"
+                                    className="h-7 box-border inline-flex items-center justify-center px-2.5 text-[12px] font-medium rounded-lg whitespace-nowrap transition-colors bg-white hover:bg-slate-50 text-slate-700 border border-slate-200"
                                   >
-                                    📥 발주서 다운
+                                    발주서 보기
                                   </button>
                                 );
                               })()}
                             </td>
                             {showGroupedSettlementTable && (
-                              <td className="px-1 text-center text-slate-800 whitespace-nowrap">
+                              <td
+                                className={`px-1 text-center text-slate-800 whitespace-nowrap ${
+                                  !showOrderManagerColumn
+                                    ? 'border-r border-slate-300'
+                                    : ''
+                                }`}
+                              >
                                 {batch.dispatchedAt
                                   ? getKSTDateString(batch.dispatchedAt)
                                   : '-'}
                               </td>
                             )}
-                            {(showGroupedSettlementTable || useArchiveLedgerTable) && (
+                            {showOrderManagerColumn &&
+                              (showGroupedSettlementTable || useArchiveLedgerTable) && (
                               <td
                                 className={`text-left px-1 ${
                                   showGroupedSettlementTable && !useArchiveLedgerTable
@@ -3404,7 +3579,7 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                                             : '검수 불일치여도 수기 단가로 확정할 수 있습니다'
                                       }
                                       onClick={() => openStatementModal(batch)}
-                                      className={`h-7 box-border inline-flex items-center justify-center px-2.5 text-[11px] font-medium rounded-lg whitespace-nowrap transition-colors ${
+                                      className={`h-7 box-border inline-flex items-center justify-center px-2.5 text-[12px] font-medium rounded-lg whitespace-nowrap transition-colors ${
                                         locked || editBlocked
                                           ? DISABLED_ACTION_BTN
                                           : 'bg-amber-500 hover:bg-amber-600 text-white'
@@ -3438,7 +3613,7 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                               </td>
                             )}
                             {isMasterDashboard && (
-                              <td className="px-1 text-center">
+                              <td className="px-1.5 text-center min-w-[10.5rem]">
                                 {canMoveBatchToMasterArchive(batch) ? (
                                   <button
                                     type="button"
@@ -3446,16 +3621,16 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                                     title={
                                       !canEdit
                                         ? '편집 권한 필요'
-                                        : '검수 일치·대조확정 → 명세대조 완료 처리'
+                                        : '검수 일치·대조확정 → 명세대조 완료 보관함 이동 처리'
                                     }
                                     onClick={() => handleMasterArchiveBatch(batch)}
-                                    className={`px-2.5 py-1 text-[11px] font-medium rounded-lg w-full whitespace-nowrap transition-colors ${
+                                    className={`h-7 box-border inline-flex items-center justify-center px-2.5 text-[12px] font-medium rounded-lg w-full whitespace-nowrap transition-colors ${
                                       canEdit
-                                        ? 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200'
+                                        ? 'bg-indigo-700 hover:bg-indigo-800 text-white'
                                         : DISABLED_ACTION_BTN
                                     }`}
                                   >
-                                    완료 처리
+                                    → 명세대조 완료 보관함 이동 처리
                                   </button>
                                 ) : (
                                   <span className="font-medium text-slate-300">—</span>
@@ -3500,6 +3675,31 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
 
                           {canExpandBatchDetail && expanded &&
                             (getBatchLabelKind(batch, activeCategory) === 'office' ? (
+                              isDeptSettlement ? (
+                              <tr className="bg-slate-200/90 text-slate-700 text-[10px] font-medium border-y border-slate-300">
+                                {leadingSelectPad('h-9 px-0 bg-slate-200/90')}
+                                <td className="h-9 px-2 text-center border-l-4 border-l-blue-500 bg-slate-200/90">
+                                  NO
+                                </td>
+                                <td className="h-9 px-2 text-left whitespace-nowrap">코드</td>
+                                <td
+                                  colSpan={3}
+                                  className="h-9 px-2 text-left whitespace-nowrap"
+                                >
+                                  제품명
+                                </td>
+                                <td className="h-9 px-2 border-r border-slate-300 whitespace-nowrap">
+                                  <span className="inline-flex w-full items-center justify-center text-center">
+                                    수량
+                                  </span>
+                                </td>
+                                <td className="h-9 px-1 text-center text-slate-400">—</td>
+                                <td className="h-9 px-1 text-center text-slate-400 border-r border-slate-300">
+                                  —
+                                </td>
+                                <td className="h-9 px-1 text-center text-slate-400">—</td>
+                              </tr>
+                              ) : (
                               <tr className="bg-slate-200/90 text-slate-700 text-[10px] font-medium border-y border-slate-300">
                                 {leadingSelectPad('h-9 px-0 bg-slate-200/90')}
                                 <td className="h-9 px-2 text-center border-l-4 border-l-blue-500 bg-slate-200/90">
@@ -3559,6 +3759,7 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                                   </>
                                 )}
                               </tr>
+                              )
                             ) : (
                               <tr className="bg-slate-200/90 text-slate-700 text-[10px] font-medium border-y border-slate-300">
                                 {leadingSelectPad('h-9 px-0 bg-slate-200/90')}
@@ -3566,44 +3767,85 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                                   NO
                                 </td>
                                 <td className="h-9 px-2 text-left whitespace-nowrap">관리번호</td>
-                                <td className="h-9 px-2 text-left whitespace-nowrap">
-                                  {likeSettlementCols ? '신청일' : '관리용 제목'}
-                                </td>
-                                <td className="h-9 px-2 text-left border-r border-slate-300">
-                                  <div className="flex items-center justify-between gap-2 min-w-0">
-                                    {likeSettlementCols ? (
+                                {likeSettlementCols ? (
+                                  <>
+                                    {/* 신청상세 | 발주서(빈칸) | 발주확정일=신청일 | (담당=신청자) 또는 금액칸에 신청자+원문 */}
+                                    <td className="h-9 px-2 text-left whitespace-nowrap">
+                                      관리용 제목
+                                    </td>
+                                    <td
+                                      className="h-9 px-0"
+                                      aria-hidden
+                                    />
+                                    {showGroupedSettlementTable && (
+                                      <td
+                                        className={`h-9 px-1 text-center whitespace-nowrap ${
+                                          !showOrderManagerColumn
+                                            ? 'border-r border-slate-300'
+                                            : ''
+                                        }`}
+                                      >
+                                        신청일
+                                      </td>
+                                    )}
+                                    {showOrderManagerColumn ? (
                                       <>
-                                        <span className="whitespace-nowrap">관리용 제목</span>
-                                        <span className="whitespace-nowrap">신청자</span>
+                                        <td className="h-9 px-2 text-left whitespace-nowrap border-r border-slate-300">
+                                          신청자
+                                        </td>
+                                        {isArchiveBoard ? (
+                                          <>
+                                            <td className="h-9 px-1 text-center whitespace-nowrap">
+                                              원문확인
+                                            </td>
+                                            {showArchiveMetaColumns && (
+                                              <>
+                                                <td className="h-9 px-1 text-center text-slate-400">
+                                                  —
+                                                </td>
+                                                <td className="h-9 px-1 text-center text-slate-400">
+                                                  —
+                                                </td>
+                                              </>
+                                            )}
+                                          </>
+                                        ) : (
+                                          <>
+                                            <td className="h-9 px-1 text-center text-slate-400">
+                                              —
+                                            </td>
+                                            <td className="h-9 px-1 text-center text-slate-400 border-r border-slate-300">
+                                              —
+                                            </td>
+                                            <td className="h-9 px-1 text-center whitespace-nowrap">
+                                              원문확인
+                                            </td>
+                                          </>
+                                        )}
                                       </>
                                     ) : (
-                                      <>
-                                        <span className="whitespace-nowrap">신청일</span>
-                                        <span className="whitespace-nowrap">부서·이름</span>
-                                      </>
-                                    )}
-                                  </div>
-                                </td>
-                                <td className="h-9 px-1 text-center whitespace-nowrap">원문확인</td>
-                                {showGroupedSettlementTable && (
-                                  <td className="h-9 px-1 text-center text-slate-400">—</td>
-                                )}
-                                <td className="h-9 px-1 text-center text-slate-400 border-r border-slate-300">
-                                  —
-                                </td>
-                                {isArchiveBoard ? (
-                                  <>
-                                    <td className="h-9 px-1 text-center text-slate-400">—</td>
-                                    {showArchiveMetaColumns && (
-                                      <>
-                                        <td className="h-9 px-1 text-center text-slate-400">—</td>
-                                        <td className="h-9 px-1 text-center text-slate-400">—</td>
-                                      </>
+                                      <td className="h-9 px-1 text-center whitespace-nowrap">
+                                        <div className="flex items-center justify-between gap-2 px-1 min-w-0">
+                                          <span className="whitespace-nowrap">신청자</span>
+                                          <span className="whitespace-nowrap">원문확인</span>
+                                        </div>
+                                      </td>
                                     )}
                                   </>
                                 ) : (
                                   <>
-                                    <td className="h-9 px-1 text-center text-slate-400">—</td>
+                                    <td className="h-9 px-2 text-left whitespace-nowrap">
+                                      관리용 제목
+                                    </td>
+                                    <td className="h-9 px-2 text-left border-r border-slate-300">
+                                      <div className="flex items-center justify-between gap-2 min-w-0">
+                                        <span className="whitespace-nowrap">신청일</span>
+                                        <span className="whitespace-nowrap">부서·이름</span>
+                                      </div>
+                                    </td>
+                                    <td className="h-9 px-1 text-center whitespace-nowrap">
+                                      원문확인
+                                    </td>
                                     <td className="h-9 px-1 text-center text-slate-400 border-r border-slate-300">
                                       —
                                     </td>
@@ -3613,6 +3855,73 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                               </tr>
                             ))}
                           {canExpandBatchDetail &&
+                            expanded &&
+                            isDeptSettlement &&
+                            getBatchLabelKind(batch, activeCategory) === 'office'
+                            ? (() => {
+                                const rawLines: OfficeQuoteLine[] = [];
+                                for (const item of batch.items || []) {
+                                  if (item.category !== 'OFFICE_SUPPLIES') continue;
+                                  rawLines.push(...getOfficeQuoteStats(item).lines);
+                                }
+                                const merged = mergeOfficeQuoteLinesByCode(rawLines);
+                                if (merged.length === 0) {
+                                  return (
+                                    <tr className="h-12 bg-white text-[11px] text-slate-400 border-y border-slate-100">
+                                      {leadingSelectPad('px-0 bg-slate-50/50')}
+                                      <td
+                                        colSpan={9}
+                                        className="px-4 py-6 text-center border-l-4 border-l-blue-500"
+                                      >
+                                        발주서 품목이 없습니다.
+                                      </td>
+                                    </tr>
+                                  );
+                                }
+                                return merged.map((line, idx) => (
+                                  <tr
+                                    key={`merged-${String(line.code || '').trim() || 'n'}-${line.unitPrice}-${idx}`}
+                                    className="h-12 bg-white hover:bg-slate-50/90 text-[11px] font-medium text-slate-700 border-y border-slate-100"
+                                  >
+                                    {leadingSelectPad('px-0 bg-slate-50/50')}
+                                    <td className="px-2 text-center border-l-4 border-l-blue-500 bg-slate-50/70">
+                                      <span className="text-[10px] font-mono text-slate-500 tabular-nums">
+                                        {idx + 1}
+                                      </span>
+                                    </td>
+                                    <td
+                                      className="px-2 text-left font-mono text-indigo-700 whitespace-nowrap truncate bg-slate-50/50"
+                                      title={line.code || ''}
+                                    >
+                                      {String(line.code || '').trim() || '—'}
+                                    </td>
+                                    <td
+                                      colSpan={3}
+                                      className="px-2 text-left bg-slate-50/50"
+                                      title={line.productName || ''}
+                                    >
+                                      <span className="truncate block">
+                                        {line.productName || '-'}
+                                      </span>
+                                    </td>
+                                    <td className="px-2 border-r border-slate-300 bg-slate-50/50 tabular-nums">
+                                      <span className="inline-flex w-full items-center justify-center text-center">
+                                        {line.qty > 0 ? `${line.qty}개` : '—'}
+                                      </span>
+                                    </td>
+                                    <td className="px-1 text-center text-slate-300 bg-slate-50/50">
+                                      —
+                                    </td>
+                                    <td className="px-1 text-center text-slate-300 border-r border-slate-300 bg-slate-50/50">
+                                      —
+                                    </td>
+                                    <td className="px-1 text-center text-slate-300 bg-slate-50/50">
+                                      —
+                                    </td>
+                                  </tr>
+                                ));
+                              })()
+                            : canExpandBatchDetail &&
                             expanded &&
                             (batch.items || []).flatMap((item, itemIdx) => {
                               const officeStats =
@@ -3629,30 +3938,28 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                                   —
                                 </td>
                               );
-                              const trailing = isArchiveBoard ? (
+                              /** likeSettlementCols: 원문확인 이후 남는 칸만 (신청자·원문확인은 본문에서 배치) */
+                              const trailingAfterSource = isArchiveBoard ? (
+                                showArchiveMetaColumns ? (
+                                  <>
+                                    {dashTd('t3')}
+                                    {dashTd('t4')}
+                                  </>
+                                ) : null
+                              ) : null;
+                              /** 구 레이아웃용 (likeSettlementCols 아님) */
+                              const trailingLegacy = (
                                 <>
-                                  {dashTd('t0')}
-                                  {dashTd('t1', 'border-r border-slate-300')}
-                                  {showArchiveAmountColumn && dashTd('t2')}
-                                  {showArchiveMetaColumns && (
-                                    <>
-                                      {dashTd('t3')}
-                                      {dashTd('t4')}
-                                    </>
-                                  )}
-                                </>
-                              ) : (
-                                <>
-                                  {showGroupedSettlementTable && dashTd('t0')}
                                   {dashTd('t1', 'border-r border-slate-300')}
                                   {dashTd('t2')}
-                                  {dashTd('t3', 'border-r border-slate-300')}
-                                  {dashTd('t4')}
                                 </>
                               );
                               const settleColSpan = isArchiveBoard
                                 ? (showBatchSelect ? 1 : 0) +
-                                  7 +
+                                  2 + // NO · 발주번호
+                                  (canExpandBatchDetail ? 1 : 0) +
+                                  2 + // 발주서 · 발주확정일
+                                  (showOrderManagerColumn ? 1 : 0) +
                                   (showArchiveAmountColumn ? 1 : 0) +
                                   (showArchiveMetaColumns ? 2 : 0)
                                 : 10;
@@ -4047,73 +4354,141 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                                   </td>
                                   {likeSettlementCols ? (
                                     <>
-                                      <td className="px-2 text-left text-slate-800 whitespace-nowrap bg-slate-50/80">
-                                        {getKSTDateString(item.createdAt)}
+                                      <td
+                                        className="px-2 text-left min-w-0 bg-slate-50/80"
+                                        title={item.title || ''}
+                                      >
+                                        <span className="font-medium text-slate-800 break-words whitespace-normal">
+                                          {item.title || '-'}
+                                        </span>
                                       </td>
                                       <td
-                                        className="px-2 text-left min-w-0 border-r border-slate-200 bg-slate-50/80"
-                                        title={[item.title, item.userName]
-                                          .filter(Boolean)
-                                          .join(' / ')}
-                                      >
-                                        <div className="flex items-center justify-between gap-2 min-w-0">
-                                          <span className="truncate min-w-0 flex-1 font-medium text-slate-800">
-                                            {item.title || '-'}
-                                          </span>
-                                          <span className="min-w-0 max-w-[4.5rem] text-right truncate text-slate-800">
+                                        className="px-0 bg-slate-50/80"
+                                        aria-hidden
+                                      />
+                                      {showGroupedSettlementTable && (
+                                        <td
+                                          className={`px-1 text-center text-slate-800 whitespace-nowrap tabular-nums bg-slate-50/80 ${
+                                            !showOrderManagerColumn
+                                              ? 'border-r border-slate-300'
+                                              : ''
+                                          }`}
+                                        >
+                                          {getKSTDateString(item.createdAt)}
+                                        </td>
+                                      )}
+                                      {showOrderManagerColumn ? (
+                                        <>
+                                          <td
+                                            className="px-2 text-left truncate bg-slate-50/80 border-r border-slate-300"
+                                            title={item.userName || ''}
+                                          >
                                             {item.userName || '-'}
-                                          </span>
-                                        </div>
-                                      </td>
+                                          </td>
+                                          {isArchiveBoard ? (
+                                            <>
+                                              <td className="px-1 text-center bg-slate-50/80">
+                                                <button
+                                                  type="button"
+                                                  onClick={() => setDetailItem(item)}
+                                                  className="px-2.5 py-1 text-[10px] font-medium rounded-lg transition-colors bg-slate-200 text-slate-600 hover:bg-slate-300 border border-slate-300"
+                                                >
+                                                  원문확인
+                                                </button>
+                                              </td>
+                                              {trailingAfterSource}
+                                            </>
+                                          ) : (
+                                            <>
+                                              {dashTd('inspectDash')}
+                                              {dashTd(
+                                                'compareDash',
+                                                'border-r border-slate-300'
+                                              )}
+                                              <td className="px-1 text-center bg-slate-50/80">
+                                                <button
+                                                  type="button"
+                                                  onClick={() => setDetailItem(item)}
+                                                  className="px-2.5 py-1 text-[10px] font-medium rounded-lg transition-colors bg-slate-200 text-slate-600 hover:bg-slate-300 border border-slate-300"
+                                                >
+                                                  원문확인
+                                                </button>
+                                              </td>
+                                            </>
+                                          )}
+                                        </>
+                                      ) : (
+                                        <td className="px-1 bg-slate-50/80">
+                                          <div className="flex items-center justify-between gap-2 min-w-0 px-0.5">
+                                            <span
+                                              className="truncate text-left text-slate-800"
+                                              title={item.userName || ''}
+                                            >
+                                              {item.userName || '-'}
+                                            </span>
+                                            <button
+                                              type="button"
+                                              onClick={() => setDetailItem(item)}
+                                              className="shrink-0 px-2.5 py-1 text-[10px] font-medium rounded-lg transition-colors bg-slate-200 text-slate-600 hover:bg-slate-300 border border-slate-300"
+                                            >
+                                              원문확인
+                                            </button>
+                                          </div>
+                                        </td>
+                                      )}
                                     </>
                                   ) : (
                                     <>
-                                  <td
-                                    className="px-2 text-left truncate bg-slate-50/80"
-                                    title={item.title || ''}
-                                  >
-                                    {item.title || '-'}
-                                  </td>
-                                  <td
-                                    className="px-2 text-left min-w-0 border-r border-slate-200 bg-slate-50/80"
-                                    title={[
-                                      getKSTDateString(item.createdAt),
-                                      item.deptName,
-                                      item.userName,
-                                    ]
-                                      .filter(Boolean)
-                                      .join(' / ')}
-                                  >
-                                    <div className="flex items-start justify-between gap-2 min-w-0">
-                                      <span className="whitespace-nowrap tabular-nums text-slate-800 shrink-0">
-                                        {getKSTDateString(item.createdAt)}
-                                      </span>
-                                      <div className="min-w-0 text-left">
-                                        <span className="text-[10px] font-medium text-slate-500 block truncate">
-                                          {item.deptName || '-'}
-                                        </span>
-                                        <span className="text-slate-800 block truncate">
-                                          {item.userName || '-'}
-                                        </span>
-                                        <span className="text-[10px] text-slate-500 block mt-0.5">
-                                          <span className="font-mono tabular-nums">{item.quantity}</span>
-                                          <span className="ml-0.5">{formatQuantityUnit(item)}</span>
-                                        </span>
-                                      </div>
-                                    </div>
-                                  </td>
+                                      <td
+                                        className="px-2 text-left truncate bg-slate-50/80"
+                                        title={item.title || ''}
+                                      >
+                                        {item.title || '-'}
+                                      </td>
+                                      <td
+                                        className="px-2 text-left min-w-0 border-r border-slate-200 bg-slate-50/80"
+                                        title={[
+                                          getKSTDateString(item.createdAt),
+                                          item.deptName,
+                                          item.userName,
+                                        ]
+                                          .filter(Boolean)
+                                          .join(' / ')}
+                                      >
+                                        <div className="flex items-start justify-between gap-2 min-w-0">
+                                          <span className="whitespace-nowrap tabular-nums text-slate-800 shrink-0">
+                                            {getKSTDateString(item.createdAt)}
+                                          </span>
+                                          <div className="min-w-0 text-left">
+                                            <span className="text-[10px] font-medium text-slate-500 block truncate">
+                                              {item.deptName || '-'}
+                                            </span>
+                                            <span className="text-slate-800 block truncate">
+                                              {item.userName || '-'}
+                                            </span>
+                                            <span className="text-[10px] text-slate-500 block mt-0.5">
+                                              <span className="font-mono tabular-nums">
+                                                {item.quantity}
+                                              </span>
+                                              <span className="ml-0.5">
+                                                {formatQuantityUnit(item)}
+                                              </span>
+                                            </span>
+                                          </div>
+                                        </div>
+                                      </td>
+                                      <td className="px-1 text-center bg-slate-50/80">
+                                        <button
+                                          type="button"
+                                          onClick={() => setDetailItem(item)}
+                                          className="px-2.5 py-1 text-[10px] font-medium rounded-lg transition-colors bg-slate-200 text-slate-600 hover:bg-slate-300 border border-slate-300"
+                                        >
+                                          원문확인
+                                        </button>
+                                      </td>
+                                      {trailingLegacy}
                                     </>
                                   )}
-                                  <td className="px-1 text-center bg-slate-50/80">
-                                    <button
-                                      type="button"
-                                      onClick={() => setDetailItem(item)}
-                                      className="px-2.5 py-1 text-[10px] font-medium rounded-lg transition-colors bg-slate-200 text-slate-600 hover:bg-slate-300 border border-slate-300"
-                                    >
-                                      원문확인
-                                    </button>
-                                  </td>
-                                  {trailing}
                                 </tr>,
                               ];
                             })}
@@ -4164,23 +4539,60 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
             <div className="p-6 overflow-x-auto space-y-3">
               {(() => {
                 const items = statementBatch.items || [];
-                const officeRows = items.flatMap((item) => {
-                  if (item.category !== 'OFFICE_SUPPLIES') return [];
-                  const stats = getOfficeQuoteStats(item);
-                  return stats.lines.map((line) => ({
-                    key: makeOfficeQuoteLineId(item.id, line.lineNo),
-                    item,
-                    line,
-                  }));
-                });
+                type OfficeMergeMember = {
+                  lineId: string;
+                  qty: number;
+                };
+                type OfficeMergeRow = {
+                  key: string;
+                  code: string;
+                  productName: string;
+                  qty: number;
+                  members: OfficeMergeMember[];
+                };
+                const mergeMap = new Map<string, OfficeMergeRow>();
+                const mergeOrder: string[] = [];
+                for (const item of items) {
+                  if (item.category !== 'OFFICE_SUPPLIES') continue;
+                  for (const line of getOfficeQuoteStats(item).lines) {
+                    const code = String(line.code || '').replace(/\s+/g, '').trim();
+                    const name = String(line.productName || '').replace(/\s+/g, '').trim();
+                    const price = Number(line.unitPrice) || 0;
+                    const mergeKey = code
+                      ? `${code}|${price}`
+                      : `n:${name}|${price}`;
+                    const lineId = makeOfficeQuoteLineId(item.id, line.lineNo);
+                    const prev = mergeMap.get(mergeKey);
+                    if (prev) {
+                      prev.qty += Number(line.qty) || 0;
+                      prev.members.push({
+                        lineId,
+                        qty: Number(line.qty) || 0,
+                      });
+                    } else {
+                      mergeMap.set(mergeKey, {
+                        key: mergeKey,
+                        code: String(line.code || '').trim(),
+                        productName: line.productName || '-',
+                        qty: Number(line.qty) || 0,
+                        members: [{ lineId, qty: Number(line.qty) || 0 }],
+                      });
+                      mergeOrder.push(mergeKey);
+                    }
+                  }
+                }
+                const officeRows = mergeOrder.map((k) => mergeMap.get(k)!);
                 const useOfficeLines = officeRows.length > 0;
                 const totalQty = useOfficeLines
-                  ? officeRows.reduce((s, r) => s + (r.line.qty || 0), 0)
+                  ? officeRows.reduce((s, r) => s + (r.qty || 0), 0)
                   : items.reduce((s, i) => s + (Number(i.quantity) || 0), 0);
                 const totalPrice = useOfficeLines
                   ? officeRows.reduce((s, r) => {
-                      const n = moneyDigitsToNumber(priceDrafts[r.key] || '');
-                      return s + (n ?? 0);
+                      const rowSum = r.members.reduce((ms, m) => {
+                        const n = moneyDigitsToNumber(priceDrafts[m.lineId] || '');
+                        return ms + (n ?? 0);
+                      }, 0);
+                      return s + rowSum;
                     }, 0)
                   : items.reduce((s, i) => {
                       const n = moneyDigitsToNumber(priceDrafts[i.id] || '');
@@ -4191,6 +4603,46 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                   : items[0]
                     ? formatQuantityUnit(items[0])
                     : '';
+                /** 현판·제본·기타제작: 관리번호 대신 NO (정산 수기 대조 동일 형식) */
+                const hideManageNumberCat = String(
+                  activeCategory || lockedCategory || ''
+                ).toUpperCase();
+                const hideManageNumber =
+                  hideManageNumberCat === 'SIGN' ||
+                  hideManageNumberCat === 'JEBON' ||
+                  hideManageNumberCat === 'PRINT' ||
+                  (items.length > 0 &&
+                    items.every(
+                      (i) =>
+                        i.category === 'SIGN' ||
+                        i.category === 'JEBON' ||
+                        i.category === 'PRINT'
+                    ));
+                const distributeMergedAmount = (
+                  members: OfficeMergeMember[],
+                  totalDigits: string
+                ) => {
+                  const total = moneyDigitsToNumber(totalDigits) ?? 0;
+                  const qtySum = members.reduce((s, m) => s + (m.qty || 0), 0);
+                  const next: Record<string, string> = {};
+                  if (qtySum <= 0 || members.length === 0) {
+                    members.forEach((m, i) => {
+                      next[m.lineId] = i === 0 && total > 0 ? String(total) : '';
+                    });
+                    return next;
+                  }
+                  let allocated = 0;
+                  members.forEach((m, i) => {
+                    if (i === members.length - 1) {
+                      next[m.lineId] = String(Math.max(0, total - allocated));
+                    } else {
+                      const share = Math.floor((total * (m.qty || 0)) / qtySum);
+                      allocated += share;
+                      next[m.lineId] = String(share);
+                    }
+                  });
+                  return next;
+                };
                 return (
                   <>
                   <div className="flex items-center justify-end gap-4 px-1">
@@ -4214,16 +4666,19 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-50 text-slate-600 font-black border-b border-slate-200 text-[10px]">
                   <tr>
-                    <th className="h-10 px-2 text-center">관리번호</th>
                     {useOfficeLines ? (
                       <>
-                        <th className="h-10 px-2 text-center">No</th>
+                        <th className="h-10 px-2 text-center w-12">NO</th>
+                        <th className="h-10 px-2 text-left">코드</th>
                         <th className="h-10 px-2 text-left">제품명</th>
                         <th className="h-10 px-2 text-center">수량</th>
                         <th className="h-10 px-2 text-right w-[140px]">정산금액(원)</th>
                       </>
                     ) : (
                       <>
+                        <th className="h-10 px-2 text-center w-12">
+                          {hideManageNumber ? 'NO' : '관리번호'}
+                        </th>
                         <th className="h-10 px-2 text-left">대상자</th>
                         <th className="h-10 px-2 text-left">제목</th>
                         <th className="h-10 px-2 text-center">수량</th>
@@ -4234,59 +4689,81 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                 </thead>
                 <tbody className="divide-y divide-slate-100 font-bold text-slate-700">
                   {useOfficeLines
-                    ? officeRows.map(({ key, item, line }) => (
-                        <tr key={key} className="h-12">
-                          <td className="px-2 text-center font-mono text-[11px] tabular-nums">{item.postNumber}</td>
-                          <td className="px-2 text-center text-[11px] font-mono text-slate-500 tabular-nums">{line.lineNo}</td>
-                          <td className="px-2 text-left text-[11px] truncate max-w-[280px]" title={line.productName}>
-                            {line.productName}
+                    ? officeRows.map((row, idx) => {
+                        const rowSum = row.members.reduce((s, m) => {
+                          const n = moneyDigitsToNumber(priceDrafts[m.lineId] || '');
+                          return s + (n ?? 0);
+                        }, 0);
+                        const changed = row.members.some((m) =>
+                          isPriceDraftChanged(m.lineId)
+                        );
+                        const hasBaseline = row.members.some(
+                          (m) => !!priceBaselines[m.lineId]
+                        );
+                        const digits = moneyDigitsOnly(
+                          rowSum > 0 ? String(rowSum) : ''
+                        );
+                        return (
+                        <tr key={row.key} className="h-12">
+                          <td className="px-2 text-center text-[11px] font-mono text-slate-500 tabular-nums">
+                            {idx + 1}
+                          </td>
+                          <td
+                            className="px-2 text-left font-mono text-[11px] text-indigo-700 whitespace-nowrap truncate max-w-[120px]"
+                            title={row.code || ''}
+                          >
+                            {row.code || '—'}
+                          </td>
+                          <td className="px-2 text-left text-[11px] truncate max-w-[280px]" title={row.productName}>
+                            {row.productName}
                           </td>
                           <td className="px-2 text-center text-[11px] tabular-nums">
-                            {line.qty}개
+                            {row.qty > 0 ? `${row.qty}개` : '—'}
                           </td>
                           <td className="px-2 text-right">
-                            {(() => {
-                              const changed = isPriceDraftChanged(key);
-                              const digits = moneyDigitsOnly(priceDrafts[key] || '');
-                              return (
-                                <input
-                                  type="text"
-                                  inputMode="numeric"
-                                  readOnly={isStatementModalReadOnly}
-                                  value={formatMoneyDigits(digits)}
-                                  title={
-                                    isStatementModalReadOnly
-                                      ? '조회 전용'
-                                      : changed
-                                        ? '견적/검수 기준과 다른 값으로 수정됨'
-                                        : priceBaselines[key]
-                                          ? '견적·검수 기준과 동일'
-                                          : '금액 미입력'
-                                  }
-                                  onChange={(e) => {
-                                    if (isStatementModalReadOnly) return;
-                                    setPriceDrafts((prev) => ({
-                                      ...prev,
-                                      [key]: moneyDigitsOnly(e.target.value),
-                                    }));
-                                  }}
-                                  className={`w-full rounded-lg px-2 py-1.5 text-right text-[11px] font-mono outline-none transition-colors ${
-                                    isStatementModalReadOnly
-                                      ? 'bg-slate-50 border border-slate-200 text-slate-600 cursor-default'
-                                      : changed
-                                        ? 'bg-amber-50 border-2 border-amber-400 text-amber-950 focus:border-amber-500 focus:ring-1 focus:ring-amber-200'
-                                        : 'bg-slate-50 border border-slate-200 text-slate-800 focus:border-indigo-400'
-                                  }`}
-                                  placeholder="0"
-                                />
-                              );
-                            })()}
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              readOnly={isStatementModalReadOnly}
+                              value={formatMoneyDigits(digits)}
+                              title={
+                                isStatementModalReadOnly
+                                  ? '조회 전용'
+                                  : changed
+                                    ? '견적/검수 기준과 다른 값으로 수정됨'
+                                    : hasBaseline
+                                      ? '견적·검수 기준과 동일'
+                                      : '금액 미입력'
+                              }
+                              onChange={(e) => {
+                                if (isStatementModalReadOnly) return;
+                                const distributed = distributeMergedAmount(
+                                  row.members,
+                                  moneyDigitsOnly(e.target.value)
+                                );
+                                setPriceDrafts((prev) => ({
+                                  ...prev,
+                                  ...distributed,
+                                }));
+                              }}
+                              className={`w-full rounded-lg px-2 py-1.5 text-right text-[11px] font-mono outline-none transition-colors ${
+                                isStatementModalReadOnly
+                                  ? 'bg-slate-50 border border-slate-200 text-slate-600 cursor-default'
+                                  : changed
+                                    ? 'bg-amber-50 border-2 border-amber-400 text-amber-950 focus:border-amber-500 focus:ring-1 focus:ring-amber-200'
+                                    : 'bg-slate-50 border border-slate-200 text-slate-800 focus:border-indigo-400'
+                              }`}
+                              placeholder="0"
+                            />
                           </td>
                         </tr>
-                      ))
-                    : (statementBatch.items || []).map((item) => (
+                        );
+                      })
+                    : (statementBatch.items || []).map((item, idx) => (
                     <tr key={item.id} className="h-12">
-                      <td className="px-2 text-center font-mono text-[11px] tabular-nums">{item.postNumber}</td>
+                      <td className="px-2 text-center font-mono text-[11px] tabular-nums text-slate-500">
+                        {hideManageNumber ? idx + 1 : item.postNumber}
+                      </td>
                       <td className="px-2 text-left text-[11px]">{item.userName}</td>
                       <td className="px-2 text-left text-[11px] truncate max-w-[200px]" title={item.title}>
                         {item.title || '-'}
@@ -4538,7 +5015,7 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
               <div className="space-y-1.5">
                 <label className="text-xs font-black text-slate-700">제작 코너 (분류)</label>
                 <div className="grid grid-cols-2 gap-2">
-                  {HISTORY_CATEGORIES.map((cat) => (
+                  {visibleCategories.map((cat) => (
                     <button
                       key={cat.id}
                       type="button"
@@ -4706,6 +5183,9 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
         categoryStatementFiles={currentCategoryStatementFiles}
         categoryName={CATEGORY_LABEL[activeCategory] || activeCategory}
         onSaved={fetchData}
+        deptSheetHints={
+          activeCategory === 'OFFICE_SUPPLIES' ? officeDeptSheetHints : undefined
+        }
       />
     </>
   );

@@ -2,16 +2,13 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { getKSTDateString, getKSTNowYearMonth, getKSTYearMonthParts } from '@/utils/dateUtils';
 import LoadingState from '@/components/common/LoadingState';
 import WindowedPagination from '@/components/common/WindowedPagination';
 import ProductionRequestDetailModal from '@/components/production/ProductionRequestDetailModal';
 import DeptAssigneeLine, { useDeptAssignees } from '@/components/common/DeptAssigneeLine';
-import {
-  getProductionCategoryTextClass,
-  getProductionCategoryFolderTabClasses,
-} from '@/lib/production-category-theme';
+import { getProductionCategoryFolderTabClasses } from '@/lib/production-category-theme';
 import {
   PRODUCTION_STATUS,
   productionActionHint,
@@ -19,18 +16,29 @@ import {
   productionStatusTextClass,
 } from '@/lib/production-status';
 import {
+  buildProductionShippingAddress,
   isItemShippingEntered,
   isItemShippingUnentered,
   isVendorDispatched,
   itemDeferredBatchShipping,
   itemNeedsBatchShipping,
+  resolveDeliveryMode,
 } from '@/lib/production-shipping';
 import type { BatchShippingApplyScope, BatchShippingInput } from '@/lib/production-shipping';
 import ProductionBatchShippingModal, {
   type BatchShippingSubmitPayload,
 } from '@/components/production/ProductionBatchShippingModal';
+import {
+  displaySignValidPeriod,
+  formatPrintItemInfoSpec,
+} from '@/lib/production-sign-excel';
+import {
+  productionLineLockedCategory,
+  productionLinePath,
+  resolveProductionLine,
+} from '@/lib/production-line';
+import { resolveInterfaceEditState } from '@/lib/permission-utils';
 
-const MENU_PATH = '/production/custom/dept-master/order';
 const ITEMS_PER_PAGE = 10;
 const DISABLED_ACTION_BTN =
   'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed';
@@ -40,22 +48,13 @@ const DEPT_HISTORY_CATEGORIES = [
   { id: 'SIGN', label: '현판/명판/상패', icon: '📛' },
   { id: 'JEBON', label: '제본', icon: '📚' },
   { id: 'PRINT', label: '기타 제작물', icon: '📜' },
-  { id: 'OFFICE_SUPPLIES', label: '사무문구류', icon: '📎' },
+  { id: 'OFFICE_SUPPLIES', label: '사무용품', icon: '📎' },
 ];
 
 /** 묶음발주대기 서류철 — 분류별 후보 보드 */
 const BATCH_FOLDER_CATEGORIES = DEPT_HISTORY_CATEGORIES;
 
 const BATCH_CATEGORY_IDS = BATCH_FOLDER_CATEGORIES.map((c) => c.id);
-const INSPECTION_PATH = '/production/custom/dept-master/inspection';
-
-function inspectionPathForCategory(category: string) {
-  const cat = String(category || '').trim().toUpperCase();
-  if (BATCH_CATEGORY_IDS.includes(cat)) {
-    return `${INSPECTION_PATH}?category=${encodeURIComponent(cat)}`;
-  }
-  return INSPECTION_PATH;
-}
 
 type ProductionRequestRow = {
   id: string;
@@ -74,6 +73,12 @@ type ProductionRequestRow = {
   createdAt: string;
   estimatedPrice?: number;
   options?: Record<string, unknown>;
+};
+
+type SingleOrderReviewState = {
+  row: ProductionRequestRow;
+  shipping?: BatchShippingInput;
+  scope?: BatchShippingApplyScope;
 };
 
 function getCategoryLabel(catId: string) {
@@ -95,12 +100,37 @@ function formatQuantityUnit(item: {
 
 export default function DeptOrderPanel() {
   const router = useRouter();
+  const pathname = usePathname();
+  const productionLine = resolveProductionLine(pathname);
+  const lockedCategory = productionLineLockedCategory(pathname);
+  const MENU_PATH = productionLinePath(productionLine, 'order');
+  const INSPECTION_PATH = productionLinePath(productionLine, 'inspection');
+  const folderCategories = useMemo(
+    () =>
+      lockedCategory
+        ? BATCH_FOLDER_CATEGORIES.filter((c) => c.id === lockedCategory)
+        : BATCH_FOLDER_CATEGORIES,
+    [lockedCategory]
+  );
+
+  const inspectionPathForCategory = useCallback(
+    (category: string) => {
+      const cat = String(category || '').trim().toUpperCase();
+      if (BATCH_CATEGORY_IDS.includes(cat)) {
+        return `${INSPECTION_PATH}?category=${encodeURIComponent(cat)}`;
+      }
+      return INSPECTION_PATH;
+    },
+    [INSPECTION_PATH]
+  );
+
   const [requests, setRequests] = useState<ProductionRequestRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [currentUser, setCurrentUser] = useState<any>(null);
   const [interfaceConfig, setInterfaceConfig] = useState<any>(null);
   const [scopeUnits, setScopeUnits] = useState<{ id: string; unit_name: string }[]>([]);
 
+  /** ALL = 신청검토 단계 / SIGN 등 = 묶음발주대기 분류 (라인 고정 시에도 ALL 단계 유지) */
   const [activeCategory, setActiveCategory] = useState('ALL');
   const [selectedYear, setSelectedYear] = useState(() => String(getKSTNowYearMonth().year));
   const [selectedMonth, setSelectedMonth] = useState('ALL');
@@ -124,13 +154,20 @@ export default function DeptOrderPanel() {
   /** 사용안내 팝오버 (businesscard/my-page 동일 스타일) */
   const [guideOpen, setGuideOpen] = useState(false);
   const guideRef = useRef<HTMLDivElement | null>(null);
+  /** 묶음발주 이동 시 서류철 탭·목록으로 화면 스크롤 */
+  const boardTabsRef = useRef<HTMLDivElement | null>(null);
   const [batchShippingOpen, setBatchShippingOpen] = useState(false);
   const [pendingOrderIds, setPendingOrderIds] = useState<string[]>([]);
   /** 개별발주→배송지 모달만: 닫으면 ACCEPTED를 신청검수(PENDING)로 되돌림 */
   const [shippingCancelRevertIds, setShippingCancelRevertIds] = useState<string[]>([]);
+  /** 단일발주: 세부명세·배송지 재확인 후 발주 */
+  const [singleOrderReview, setSingleOrderReview] = useState<SingleOrderReviewState | null>(null);
 
-  /** 부서 발주 관리액션: 메뉴 Access면 처리 가능 (Edit 미사용) */
-  const canAct = true;
+  /** 부서 발주 관리액션: Interface Edit 있을 때만 (없으면 버튼 회색) */
+  const canAct = useMemo(() => {
+    if (!currentUser || !interfaceConfig) return false;
+    return resolveInterfaceEditState(currentUser, interfaceConfig).isEditor;
+  }, [currentUser, interfaceConfig]);
   const { editorNames } = useDeptAssignees(MENU_PATH);
 
   const fetchData = useCallback(async () => {
@@ -155,7 +192,10 @@ export default function DeptOrderPanel() {
 
       if (reqRes.ok) {
         const data = await reqRes.json();
-        setRequests(Array.isArray(data.requests) ? data.requests : []);
+        const rows = Array.isArray(data.requests) ? data.requests : [];
+        setRequests(
+          lockedCategory ? rows.filter((r: ProductionRequestRow) => r.category === lockedCategory) : rows
+        );
         setScopeUnits(Array.isArray(data.scopeUnits) ? data.scopeUnits : []);
       } else {
         const err = await reqRes.json().catch(() => ({}));
@@ -168,7 +208,7 @@ export default function DeptOrderPanel() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [MENU_PATH, lockedCategory]);
 
   useEffect(() => {
     fetchData();
@@ -351,15 +391,17 @@ export default function DeptOrderPanel() {
     setActionMenu(null);
   }, [currentPage]);
 
+  /** 묶음발주대기판 헤더 체크 — 페이지네이션 전체(필터된 ACCEPTED) 선택/해제 */
   const toggleSelectAll = () => {
-    const pageIds = paginatedRequests
+    const allIds = filteredRequests
       .filter((r) => r.status === PRODUCTION_STATUS.ACCEPTED)
       .map((r) => r.id);
-    const allSelected = pageIds.length > 0 && pageIds.every((id) => selectedIds.has(id));
-    const next = new Set(selectedIds);
-    if (allSelected) pageIds.forEach((id) => next.delete(id));
-    else pageIds.forEach((id) => next.add(id));
-    setSelectedIds(next);
+    const allSelected = allIds.length > 0 && allIds.every((id) => selectedIds.has(id));
+    if (allSelected) {
+      setSelectedIds(new Set());
+      return;
+    }
+    setSelectedIds(new Set(allIds));
   };
 
   const toggleSelectOne = (id: string, status: string) => {
@@ -370,11 +412,22 @@ export default function DeptOrderPanel() {
     setSelectedIds(next);
   };
 
-  /** 접수대기 → 묶음발주대기(ACCEPTED) */
+  /** 접수대기 → 묶음발주대기(ACCEPTED) 후 묶음발주대기판 화면으로 이동 */
   const handleApprove = async (row: ProductionRequestRow) => {
+    const batchCategory =
+      lockedCategory ||
+      (BATCH_CATEGORY_IDS.includes(row.category) ? row.category : 'OFFICE_SUPPLIES');
+      const goBatchLabel =
+        productionLine === 'dept-master'
+          ? '사무용품 묶음발주대기판'
+          : batchCategory === 'SIGN' ||
+              batchCategory === 'JEBON' ||
+              batchCategory === 'PRINT'
+            ? `${getCategoryLabel(batchCategory)} 묶음발주대기판`
+            : `${getCategoryLabel(batchCategory)} 묶음발주대기`;
     if (
       !confirm(
-        `[${row.postNumber}] 묶음발주대기로 보낼까요?\n${getCategoryLabel(row.category)} 분류에서 선택 후 묶음 발주할 수 있습니다.`
+        `[${row.postNumber}] 묶음발주대기로 보낼까요?\n확인 시 ${goBatchLabel} 화면으로 이동합니다.`
       )
     ) {
       return;
@@ -394,6 +447,55 @@ export default function DeptOrderPanel() {
       setRequests((prev) =>
         prev.map((r) => (r.id === row.id ? { ...r, status: PRODUCTION_STATUS.ACCEPTED } : r))
       );
+      setCurrentPage(1);
+      setActiveCategory(batchCategory);
+      requestAnimationFrame(() => {
+        boardTabsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    } catch {
+      alert('서버와 통신할 수 없습니다.');
+    } finally {
+      setActionBusyId(null);
+    }
+  };
+
+  /** dept-master·sign: 사유 없이 신청취소 / 그 외 라인: 신청반려+사유 */
+  const useSimpleCancel =
+    productionLine === 'dept-master' || productionLine === 'sign';
+  /** dept-master·sign·bind·print: 관리번호 열 숨김 · 신청자만 표기 (원문검토/신청내역은 유지) */
+  const hideManageNumber =
+    productionLine === 'dept-master' ||
+    productionLine === 'sign' ||
+    productionLine === 'bind' ||
+    productionLine === 'print';
+  const hideSourceReview = false;
+
+  const handleCancelConfirm = async (row: ProductionRequestRow) => {
+    if (
+      !confirm(
+        `[${row.postNumber}] ${row.userName} 님 신청을 취소할까요?\n취소 후 신청대기판 목록에서 제거됩니다.`
+      )
+    ) {
+      return;
+    }
+    setActionBusyId(row.id);
+    try {
+      const res = await fetch('/api/production/custom/dept-master/order', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: row.id, action: 'cancel' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(data.message || '신청취소 처리에 실패했습니다.');
+        return;
+      }
+      setRequests((prev) => prev.filter((r) => r.id !== row.id));
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(row.id);
+        return next;
+      });
     } catch {
       alert('서버와 통신할 수 없습니다.');
     } finally {
@@ -422,20 +524,7 @@ export default function DeptOrderPanel() {
         return;
       }
       alert(`[${rejectTarget.postNumber}] 신청반려 처리했습니다.`);
-      setRequests((prev) =>
-        prev.map((r) =>
-          r.id === rejectTarget.id
-            ? {
-                ...r,
-                status: PRODUCTION_STATUS.REJECTED,
-                options: {
-                  ...(r.options || {}),
-                  rejectReason: reason,
-                },
-              }
-            : r
-        )
-      );
+      setRequests((prev) => prev.filter((r) => r.id !== rejectTarget.id));
       setRejectTarget(null);
       setRejectReason('');
     } catch {
@@ -551,6 +640,11 @@ export default function DeptOrderPanel() {
       setPendingOrderIds([]);
       setShippingCancelRevertIds([]);
       setBatchShippingOpen(false);
+      const apiRedirect = String(data.redirectTo || '').trim();
+      if (apiRedirect.startsWith('/production/custom/')) {
+        router.push(apiRedirect);
+        return true;
+      }
       const orderedCats = Array.from(
         new Set(
           ids
@@ -593,16 +687,10 @@ export default function DeptOrderPanel() {
       return;
     }
 
-    const selectedRequests = requests.filter((r) => ids.includes(r.id));
-    const needsBatchShipping = selectedRequests.some((r) => itemNeedsBatchShipping(r));
-    if (needsBatchShipping) {
-      setShippingCancelRevertIds([]);
-      setPendingOrderIds(ids);
-      setBatchShippingOpen(true);
-      return;
-    }
+    /** 실배송지 기입력이어도 세부명세 모달을 반드시 연다 (바로 inspection 이동 금지) */
+    setShippingCancelRevertIds([]);
     setPendingOrderIds(ids);
-    await executeBatchOrder(ids);
+    setBatchShippingOpen(true);
   };
 
   /** 접수대기 → 접수(ACCEPTED) 후 바로 개별발주(검수 탭) */
@@ -611,7 +699,7 @@ export default function DeptOrderPanel() {
     if (
       !confirm(
         [
-          `[${row.postNumber}] 개별발주 처리할까요?`,
+          `[${row.postNumber}] 단일발주서 생성 처리할까요?`,
           '배송주소 설정 후 다음 탭으로 이동합니다.',
         ].join('\n')
       )
@@ -636,21 +724,47 @@ export default function DeptOrderPanel() {
         prev.map((r) => (r.id === row.id ? { ...r, status: PRODUCTION_STATUS.ACCEPTED } : r))
       );
 
+      setShippingCancelRevertIds([row.id]);
+      setPendingOrderIds([row.id]);
       if (itemNeedsBatchShipping(row)) {
-        setShippingCancelRevertIds([row.id]);
-        setPendingOrderIds([row.id]);
         setBatchShippingOpen(true);
         return;
       }
-      const ordered = await executeBatchOrder([row.id]);
-      if (!ordered) {
-        await revertAcceptedToPending([row.id]);
-      }
+      /** 실배송지 기입력: 세부명세·배송지 재확인 후 발주 */
+      setSingleOrderReview({
+        row: { ...row, status: PRODUCTION_STATUS.ACCEPTED },
+      });
     } catch {
       alert('서버와 통신할 수 없습니다.');
       if (approved) await revertAcceptedToPending([row.id]);
     } finally {
       setActionBusyId(null);
+    }
+  };
+
+  const closeSingleOrderReview = async () => {
+    const revertIds = shippingCancelRevertIds;
+    setSingleOrderReview(null);
+    setPendingOrderIds([]);
+    setShippingCancelRevertIds([]);
+    if (revertIds.length > 0) {
+      await revertAcceptedToPending(revertIds);
+    }
+  };
+
+  const confirmSingleOrderReview = async () => {
+    if (!singleOrderReview) return;
+    const { row, shipping, scope } = singleOrderReview;
+    const revertIds = shippingCancelRevertIds;
+    setSingleOrderReview(null);
+    const ordered = await executeBatchOrder(
+      [row.id],
+      shipping,
+      shipping ? scope || 'all' : undefined
+    );
+    if (!ordered && revertIds.length > 0) {
+      await revertAcceptedToPending(revertIds);
+      setShippingCancelRevertIds([]);
     }
   };
 
@@ -711,19 +825,62 @@ export default function DeptOrderPanel() {
       alert('발주 대상 건을 확인할 수 없습니다. 다시 선택해 주세요.');
       return;
     }
+
+    /** 전부 실배송지 입력건 — 기존 배송지 유지하고 발주 */
+    if (batchShippingUnenteredCount === 0) {
+      if (ids.length === 1) {
+        const row = pendingOrderRequests[0];
+        setBatchShippingOpen(false);
+        setSingleOrderReview({ row });
+        return;
+      }
+      if (
+        !confirm(
+          `선택한 ${ids.length}건 세부명세를 확인했습니다.\n기존 실배송지 입력건으로 묶음 발주할까요?`
+        )
+      ) {
+        return;
+      }
+      const revertIds = shippingCancelRevertIds;
+      const ordered = await executeBatchOrder(ids);
+      if (!ordered && revertIds.length > 0) {
+        await revertAcceptedToPending(revertIds);
+        setShippingCancelRevertIds([]);
+      }
+      return;
+    }
+
     const applyCount =
       scope === 'all' ? pendingOrderRequests.length : batchShippingUnenteredCount;
     if (applyCount <= 0) {
       alert('선택한 적용 범위에 해당하는 건이 없습니다.');
       return;
     }
+
+    /** 단일: 배송지 입력 후 세부명세·배송지 재확인 */
+    if (ids.length === 1) {
+      const row = pendingOrderRequests[0];
+      setBatchShippingOpen(false);
+      setSingleOrderReview({ row, shipping, scope });
+      return;
+    }
+
     const scopeLabel =
       scope === 'all'
-        ? `전체 ${applyCount}건 (기존 입력건 포함)`
-        : `실배송지 미입력 ${applyCount}건`;
+        ? `총 대상 ${applyCount}건 (기존 입력건 포함)`
+        : `인증원 수령 선택 ${applyCount}건`;
+    const addrPreview = buildProductionShippingAddress(shipping) || '-';
     if (
       !confirm(
-        `선택한 ${ids.length}건을 묶음 발주합니다.\n${scopeLabel}에 입력한 배송지를 일괄 적용합니다.`
+        [
+          `선택한 ${ids.length}건을 묶음 발주합니다.\n${scopeLabel}에 입력한 배송지를 일괄 적용합니다.`,
+          '',
+          `수령인: ${String(shipping.receiverName || '').trim() || '-'}`,
+          `연락처: ${String(shipping.receiverPhone || '').trim() || '-'}`,
+          `주소: ${addrPreview}`,
+          '',
+          '위 주소가 맞으면 확인을 눌러 진행하세요.',
+        ].join('\n')
       )
     ) {
       return;
@@ -736,26 +893,31 @@ export default function DeptOrderPanel() {
     }
   };
 
-  const acceptedSelectableOnPage = paginatedRequests.filter(
+  const acceptedSelectableAll = filteredRequests.filter(
     (r) => r.status === PRODUCTION_STATUS.ACCEPTED
   );
   const allAcceptedSelected =
-    acceptedSelectableOnPage.length > 0 &&
-    acceptedSelectableOnPage.every((r) => selectedIds.has(r.id));
+    acceptedSelectableAll.length > 0 &&
+    acceptedSelectableAll.every((r) => selectedIds.has(r.id));
 
   const isReviewStage = activeCategory === 'ALL';
-  const acceptedBatchTotal = acceptedScopeBase.length;
+  /** 신청검토: 액션2+케밥 / 묶음대기: 액션1+케밥 */
+  const tableColSpan =
+    (isReviewStage ? 12 : 11) -
+    (hideManageNumber ? 1 : 0) -
+    (hideSourceReview ? 1 : 0);
+  const isOfficeLine = productionLine === 'dept-master';
   const tableTitle = isReviewStage
-    ? '신청검토/개별발주 목록'
-    : `${getCategoryLabel(activeCategory)} · 묶음발주대기`;
-
-  const openBatchStage = () => {
-    const preferred =
-      BATCH_CATEGORY_IDS.find(
-        (id) => (acceptedTabCounts[id as keyof typeof acceptedTabCounts] ?? 0) > 0
-      ) || 'SIGN';
-    setActiveCategory(preferred);
-  };
+    ? isOfficeLine
+      ? '사무용품 신청대기판'
+      : '신청대기판'
+    : isOfficeLine
+      ? '사무용품 묶음발주대기판'
+      : activeCategory === 'SIGN' ||
+          activeCategory === 'JEBON' ||
+          activeCategory === 'PRINT'
+        ? `${getCategoryLabel(activeCategory)} 묶음발주대기판`
+        : `${getCategoryLabel(activeCategory)} · 묶음발주대기`;
 
   return (
     <>
@@ -790,7 +952,9 @@ export default function DeptOrderPanel() {
               </p>
               <div className="space-y-3 text-amber-900/95">
                 <div className="border-t border-amber-200/80 pt-2.5 space-y-1.5">
-                  <p className="font-black text-amber-900">[신청검토/개별발주] 탭</p>
+                  <p className="font-black text-amber-900">
+                    [{isOfficeLine ? '사무용품 신청대기판' : '신청대기판'}] 탭
+                  </p>
                   <ol className="list-decimal pl-3.5 space-y-1.5">
                     <li>
                       <span className="font-black">[원문검토 · 수정가능]</span> 클릭하여 제출 원문을
@@ -806,7 +970,9 @@ export default function DeptOrderPanel() {
                   </ol>
                 </div>
                 <div className="border-t border-amber-200/80 pt-2.5 space-y-1.5">
-                  <p className="font-black text-amber-900">[묶음 취합 대기] 탭</p>
+                  <p className="font-black text-amber-900">
+                    [{isOfficeLine ? '사무용품 묶음발주대기판' : '묶음 발주 대기'}] 탭
+                  </p>
                   <ol className="list-decimal pl-3.5 space-y-1.5">
                     <li>
                       <span className="font-black">[원문검토 · 수정가능]</span> 클릭하여 제출 원문을
@@ -814,10 +980,10 @@ export default function DeptOrderPanel() {
                     </li>
                     <li>
                       목록 체크박스 선택하여{' '}
-                      <span className="font-black">[묶음발주(취합) 이동]</span> 클릭합니다.
+                      <span className="font-black">[묶음발주서 생성]</span> 클릭합니다.
                     </li>
                     <li>
-                      <span className="font-black">[묶음발주(취합) 이동]</span> 시 하나의 발주서로
+                      <span className="font-black">[묶음발주서 생성]</span> 시 하나의 발주서로
                       발주진행 보드로 이관됩니다.
                     </li>
                   </ol>
@@ -840,11 +1006,15 @@ export default function DeptOrderPanel() {
         </div>
 
         {/* 서류철 탭이 아래 표에 붙음 · 신청검수 | 묶음발주대기(분류) */}
-        <div>
+        <div ref={boardTabsRef}>
           <div
             className="flex flex-wrap items-end gap-1 border-b border-slate-300"
             role="tablist"
-            aria-label="신청검토/개별발주 · 묶음발주대기"
+            aria-label={
+              isOfficeLine
+                ? '사무용품 신청대기판 · 사무용품 묶음발주대기판'
+                : '신청대기판 · 묶음발주대기'
+            }
           >
             <button
               type="button"
@@ -853,9 +1023,9 @@ export default function DeptOrderPanel() {
               onClick={() => setActiveCategory('ALL')}
               className={`relative flex items-center gap-1.5 px-4 py-2.5 text-xs font-medium tracking-tight transition-colors rounded-t-lg border ${getProductionCategoryFolderTabClasses('ALL', isReviewStage)}`}
             >
-              <span className="text-sm leading-none">⏳</span>
+              <span className="text-sm leading-none">{isOfficeLine ? '📎' : '⏳'}</span>
               <span className="flex items-center gap-1">
-                <span>신청검토/개별발주</span>
+                <span>{isOfficeLine ? '사무용품 신청대기판' : '신청대기판'}</span>
                 {pendingTabCounts.ALL > 0 ? (
                   <span
                     className={`tabular-nums ${isReviewStage ? 'opacity-95' : 'text-indigo-600'}`}
@@ -866,25 +1036,18 @@ export default function DeptOrderPanel() {
               </span>
             </button>
 
-            <div className="w-px h-8 bg-slate-300 mx-1.5 mb-0 shrink-0" aria-hidden />
-            <button
-              type="button"
-              className="shrink-0 mb-2 px-1 text-[10px] font-medium text-slate-400 whitespace-nowrap hover:text-slate-600"
-              title={
-                acceptedBatchTotal > 0
-                  ? `묶음 취합 대기 총 ${acceptedBatchTotal}건 — 분류 탭을 선택하세요`
-                  : '묶음 취합 대기 분류 탭을 선택하세요'
-              }
-              onClick={openBatchStage}
-            >
-              묶음 취합 대기
-              {acceptedBatchTotal > 0 ? (
-                <span className="ml-0.5 tabular-nums text-indigo-600">({acceptedBatchTotal})</span>
-              ) : null}
-            </button>
-            {BATCH_FOLDER_CATEGORIES.map((cat) => {
+            {!isOfficeLine ? (
+              <div className="w-px h-8 bg-slate-300 mx-1.5 mb-0 shrink-0" aria-hidden />
+            ) : null}
+            {folderCategories.map((cat) => {
               const active = activeCategory === cat.id;
               const badgeCount = acceptedTabCounts[cat.id as keyof typeof acceptedTabCounts] ?? 0;
+              const tabLabel =
+                isOfficeLine && cat.id === 'OFFICE_SUPPLIES'
+                  ? '사무용품 묶음발주대기판'
+                  : cat.id === 'SIGN' || cat.id === 'JEBON' || cat.id === 'PRINT'
+                    ? `${cat.label} 묶음발주대기판`
+                    : cat.label;
               return (
                 <button
                   key={cat.id}
@@ -897,7 +1060,7 @@ export default function DeptOrderPanel() {
                 >
                   <span className="text-sm leading-none">{cat.icon}</span>
                   <span className="flex items-center gap-1">
-                    <span>{cat.label}</span>
+                    <span>{tabLabel}</span>
                     {badgeCount > 0 ? (
                       <span
                         className={`tabular-nums ${active ? 'opacity-95' : 'text-indigo-600'}`}
@@ -992,7 +1155,7 @@ export default function DeptOrderPanel() {
                 onClick={handleBatchOrder}
                 disabled={!canAct || ordering || selectedIds.size === 0}
                 title={undefined}
-                className={`inline-flex items-center gap-2 text-[10px] font-medium rounded-lg px-4 py-1.5 transition-colors shadow-sm whitespace-nowrap ${
+                className={`inline-flex items-center gap-2 text-[12px] font-medium rounded-lg px-4 py-1.5 transition-colors shadow-sm whitespace-nowrap ${
                   canAct
                     ? 'bg-indigo-600 text-white border border-indigo-600 hover:bg-indigo-700 disabled:opacity-50'
                     : DISABLED_ACTION_BTN
@@ -1001,12 +1164,12 @@ export default function DeptOrderPanel() {
                 <span>
                   {ordering
                     ? '발주 처리 중…'
-                    : `선택된 ${selectedIds.size}건 묶음발주(취합) 이동`}
+                    : `선택된 ${selectedIds.size}건 묶음발주서 생성`}
                 </span>
                 {!ordering && (
                   <span
                     className="flex w-10 shrink-0 items-center"
-                    title="묶음발주(취합) 이동"
+                    title="묶음발주서 생성"
                     aria-hidden
                   >
                     <span className="h-2 flex-1 rounded-l-full bg-amber-300" />
@@ -1024,39 +1187,44 @@ export default function DeptOrderPanel() {
           ) : (
             <table className="w-full table-fixed text-left border-collapse">
               <colgroup>
-                <col style={{ width: '2.5rem' }} />
-                <col style={{ width: '10%' }} />
-                <col style={{ width: '6.5%' }} />
-                <col style={{ width: '8.5%' }} />
+                {/* 공정상태 열이 표 가로 중앙 부근에서 시작하도록 앞쪽 합 ≈ 50% */}
+                <col style={{ width: '2.75rem' }} />
+                {!hideManageNumber ? <col style={{ width: '8%' }} /> : null}
                 <col style={{ width: '7%' }} />
-                <col />
-                <col style={{ width: '5.5rem' }} />
-                <col style={{ width: '9%' }} />
-                <col style={{ width: '5.5rem' }} />
-                <col style={{ width: '9.75rem' }} />
+                <col style={{ width: hideManageNumber ? '8%' : '7%' }} />
+                <col style={{ width: hideManageNumber ? '18%' : '16%' }} />
+                <col style={{ width: '4.25rem' }} />
+                <col style={{ width: '8%' }} />
+                <col style={{ width: '7%' }} />
+                {!hideSourceReview ? <col style={{ width: '9.5rem' }} /> : null}
                 {isReviewStage ? (
                   <>
-                    <col style={{ width: '5.75rem' }} />
-                    <col style={{ width: '8.75rem' }} />
-                    <col style={{ width: '2.5rem' }} />
+                    <col style={{ width: '6.25rem' }} />
+                    <col style={{ width: '9.25rem' }} />
                   </>
                 ) : (
-                  <col style={{ width: '6.5rem' }} />
+                  /* 신청검토 액션 2열 합(6.25+9.25)과 동일 → 앞쪽 열·공정상태 위치 맞춤 */
+                  <col style={{ width: '15.5rem' }} />
                 )}
+                <col style={{ width: '2.5rem' }} />
               </colgroup>
-              <thead className="bg-slate-100 text-slate-700 text-[10px] font-medium border-b border-slate-200">
+              <thead className="bg-slate-100 text-slate-700 text-[12px] font-medium border-b border-slate-200">
                 <tr>
                   <th className="h-12 px-2 text-center">No</th>
-                  <th className="h-12 px-2 text-center whitespace-nowrap">관리번호</th>
+                  {!hideManageNumber ? (
+                    <th className="h-12 px-2 text-center whitespace-nowrap">관리번호</th>
+                  ) : null}
                   <th className="h-12 px-2 text-center whitespace-nowrap">신청일</th>
-                  <th className="h-12 px-2 text-left whitespace-nowrap">부서 / 신청자</th>
-                  <th className="h-12 px-2 text-center whitespace-nowrap">분류</th>
+                  <th className="h-12 px-2 text-left whitespace-nowrap">
+                    {hideManageNumber ? '신청자' : '부서 / 신청자'}
+                  </th>
                   <th className="h-12 px-2 text-left">관리용 제목</th>
                   <th className="h-12 px-2 text-center whitespace-nowrap">
                     {activeCategory === 'OFFICE_SUPPLIES' ? '건' : '수량'}
                   </th>
                   <th className="h-12 px-2 text-left whitespace-nowrap">외주업체</th>
                   <th className="h-12 px-2 text-center whitespace-nowrap">공정상태</th>
+                  {!hideSourceReview ? (
                   <th className="h-12 px-2 text-center whitespace-nowrap border-l border-r border-slate-300 bg-amber-50 text-amber-800">
                     <div className="flex flex-col items-center gap-1 px-1">
                       <span>신청내역</span>
@@ -1070,9 +1238,10 @@ export default function DeptOrderPanel() {
                       </div>
                     </div>
                   </th>
+                  ) : null}
                   <th
-                    colSpan={isReviewStage ? 3 : 1}
-                    className="h-12 px-2 text-center whitespace-nowrap bg-indigo-50 text-indigo-700"
+                    colSpan={isReviewStage ? 2 : 1}
+                    className="h-12 px-2 text-center whitespace-nowrap bg-indigo-50 text-indigo-700 border-l border-slate-300"
                   >
                     {isReviewStage ? (
                       <div className="flex flex-col items-center gap-1 px-1">
@@ -1090,7 +1259,7 @@ export default function DeptOrderPanel() {
                       <div className="flex flex-col items-center gap-0.5 px-1">
                         <div
                           className="flex flex-col items-center"
-                          title="위쪽 묶음발주(취합) 버튼으로 이동"
+                          title="위쪽 묶음발주서 생성 버튼으로 이동"
                           aria-hidden
                         >
                           <div className="h-0 w-0 border-x-[7px] border-x-transparent border-b-[10px] border-b-indigo-500/80" />
@@ -1100,19 +1269,31 @@ export default function DeptOrderPanel() {
                         <input
                           type="checkbox"
                           className="w-3 h-3 accent-indigo-600 rounded cursor-pointer"
-                          checked={allAcceptedSelected && acceptedSelectableOnPage.length > 0}
+                          checked={allAcceptedSelected && acceptedSelectableAll.length > 0}
                           onChange={toggleSelectAll}
-                          title="묶음발주(취합)할 건 선택"
+                          title={`묶음발주서 생성할 건 전체 선택 (필터된 ${acceptedSelectableAll.length}건 · 전 페이지)`}
                         />
                       </div>
                     )}
                   </th>
+                  <th
+                    className="h-12 px-1 text-center whitespace-nowrap bg-slate-100 text-slate-500 border-l border-slate-200"
+                    title="더보기"
+                  >
+                    <span className="inline-flex items-center justify-center" aria-hidden>
+                      <svg viewBox="0 0 20 20" className="w-3.5 h-3.5" fill="currentColor">
+                        <circle cx="10" cy="4.5" r="1.6" />
+                        <circle cx="10" cy="10" r="1.6" />
+                        <circle cx="10" cy="15.5" r="1.6" />
+                      </svg>
+                    </span>
+                  </th>
                 </tr>
               </thead>
-              <tbody className="bg-white divide-y divide-slate-100 text-[11px] font-medium text-slate-700">
+              <tbody className="bg-white divide-y divide-slate-100 text-[12px] font-medium text-slate-700">
                 {paginatedRequests.length === 0 ? (
                   <tr>
-                    <td colSpan={isReviewStage ? 13 : 11} className="p-16 text-center text-slate-400 text-xs">
+                    <td colSpan={tableColSpan} className="p-16 text-center text-slate-400 text-xs">
                       {isReviewStage
                         ? '신청검토 중인 신규 신청이 없습니다.'
                         : '묶음발주대기 건이 없습니다. 신청검토에서 이동한 뒤 이 분류를 확인해 주세요.'}
@@ -1133,30 +1314,36 @@ export default function DeptOrderPanel() {
                         <td className="px-2 text-center text-slate-500">
                           {rowNo}
                         </td>
-                        <td className="px-2 text-center text-slate-900 truncate max-w-0">
-                          {item.postNumber}
-                        </td>
+                        {!hideManageNumber ? (
+                          <td className="px-2 text-center text-slate-900 truncate max-w-0">
+                            {item.postNumber}
+                          </td>
+                        ) : null}
                         <td className="px-2 text-center whitespace-nowrap tabular-nums text-slate-800">
                           {getKSTDateString(item.createdAt)}
                         </td>
                         <td
                           className="px-2 text-left min-w-0 max-w-0"
-                          title={[item.deptName, item.userName].filter(Boolean).join(' / ')}
+                          title={
+                            hideManageNumber
+                              ? item.userName || ''
+                              : [item.deptName, item.userName].filter(Boolean).join(' / ')
+                          }
                         >
-                          <span className="text-[10px] font-normal text-slate-500 block truncate">
-                            {item.deptName || '-'}
-                          </span>
-                          <span className="font-normal text-slate-800 block truncate">
-                            {item.userName || '-'}
-                          </span>
-                        </td>
-                        <td className="px-2 text-center max-w-0">
-                          <span
-                            className={`inline-block max-w-full truncate text-[11px] font-medium tracking-tight ${getProductionCategoryTextClass(item.category)}`}
-                            title={getCategoryLabel(item.category)}
-                          >
-                            {getCategoryLabel(item.category)}
-                          </span>
+                          {hideManageNumber ? (
+                            <span className="font-normal text-slate-800 block truncate">
+                              {item.userName || '-'}
+                            </span>
+                          ) : (
+                            <>
+                              <span className="text-[10px] font-normal text-slate-500 block truncate">
+                                {item.deptName || '-'}
+                              </span>
+                              <span className="font-normal text-slate-800 block truncate">
+                                {item.userName || '-'}
+                              </span>
+                            </>
+                          )}
                         </td>
                         <td className="px-2 text-left text-slate-800 truncate max-w-0" title={item.title || ''}>
                           {item.title || '-'}
@@ -1190,12 +1377,13 @@ export default function DeptOrderPanel() {
                             )}
                           </span>
                         </td>
+                        {!hideSourceReview ? (
                         <td className="px-2 text-center border-l border-r border-slate-300">
                           {isPending || item.status === PRODUCTION_STATUS.ACCEPTED ? (
                             <button
                               type="button"
                               onClick={() => setDetailItem(item)}
-                              className="px-2.5 py-1 text-[10px] font-medium rounded-lg shadow-sm transition-colors bg-rose-600 text-white hover:bg-rose-700 whitespace-nowrap"
+                              className="px-2.5 py-1 text-[12px] font-medium rounded-lg shadow-sm transition-colors bg-rose-600 text-white hover:bg-rose-700 whitespace-nowrap"
                             >
                               원문검토 · 수정가능
                             </button>
@@ -1203,21 +1391,22 @@ export default function DeptOrderPanel() {
                             <button
                               type="button"
                               onClick={() => setDetailItem(item)}
-                              className="px-2.5 py-1 text-[10px] font-medium rounded-lg transition-colors bg-slate-200 text-slate-600 hover:bg-slate-300 border border-slate-300"
+                              className="px-2.5 py-1 text-[12px] font-medium rounded-lg transition-colors bg-slate-200 text-slate-600 hover:bg-slate-300 border border-slate-300"
                             >
                               원문확인
                             </button>
                           )}
                         </td>
+                        ) : null}
                         {isPending ? (
                           <>
-                            <td className="px-1 text-center align-middle">
+                            <td className="px-1 text-center align-middle border-l border-slate-300">
                               <button
                                 type="button"
                                 disabled={!canAct || ordering || actionBusyId === item.id}
-                                title={'접수 후 바로 개별발주(검수 탭)'}
+                                title={'접수 후 바로 단일발주서 생성(검수 탭)'}
                                 onClick={() => handleDirectSingleOrder(item)}
-                                className={`inline-flex items-center gap-1 px-2 py-1 text-[10px] font-medium rounded-lg transition-colors whitespace-nowrap ${
+                                className={`inline-flex items-center gap-1 px-2 py-1 text-[12px] font-medium rounded-lg transition-colors whitespace-nowrap ${
                                   canAct
                                     ? 'bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50'
                                     : DISABLED_ACTION_BTN
@@ -1225,7 +1414,9 @@ export default function DeptOrderPanel() {
                               >
                                 <span>→</span>
                                 <span>
-                                  {ordering || actionBusyId === item.id ? '처리중' : '개별발주'}
+                                  {ordering || actionBusyId === item.id
+                                    ? '처리중'
+                                    : '단일발주서 생성'}
                                 </span>
                               </button>
                             </td>
@@ -1233,9 +1424,9 @@ export default function DeptOrderPanel() {
                               <button
                                 type="button"
                                 disabled={!canAct || ordering || actionBusyId === item.id}
-                                title={'묶음 취합으로 이동'}
+                                title={'묶음발주서 대기열 이동'}
                                 onClick={() => handleApprove(item)}
-                                className={`inline-flex items-center gap-1 px-2 py-1 text-[10px] font-medium rounded-lg transition-colors whitespace-nowrap ${
+                                className={`inline-flex items-center gap-1 px-2 py-1 text-[12px] font-medium rounded-lg transition-colors whitespace-nowrap ${
                                   canAct
                                     ? 'bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50'
                                     : DISABLED_ACTION_BTN
@@ -1243,11 +1434,11 @@ export default function DeptOrderPanel() {
                               >
                                 <span>→</span>
                                 <span>
-                                  {actionBusyId === item.id ? '처리중' : '묶음 취합'}
+                                  {actionBusyId === item.id ? '처리중' : '묶음발주서 대기열 이동'}
                                 </span>
                               </button>
                             </td>
-                            <td className="px-0.5 text-center align-middle">
+                            <td className="px-0.5 text-center align-middle border-l border-slate-200">
                               <button
                                 type="button"
                                 data-action-kebab
@@ -1272,15 +1463,17 @@ export default function DeptOrderPanel() {
                           </>
                         ) : item.status === PRODUCTION_STATUS.ACCEPTED &&
                           activeCategory !== 'ALL' ? (
-                          <td className="px-1 text-center align-middle">
-                            <div className="inline-flex items-center justify-center gap-1">
+                          <>
+                            <td className="px-1 text-center align-middle border-l border-slate-300">
                               <input
                                 type="checkbox"
                                 className="w-3 h-3 accent-indigo-600 rounded cursor-pointer"
                                 checked={selectedIds.has(item.id)}
                                 onChange={() => toggleSelectOne(item.id, item.status)}
-                                title="묶음발주(취합) 대상"
+                                title="묶음발주서 생성 대상"
                               />
+                            </td>
+                            <td className="px-0.5 text-center align-middle border-l border-slate-200">
                               <button
                                 type="button"
                                 data-action-kebab
@@ -1301,12 +1494,12 @@ export default function DeptOrderPanel() {
                                   <circle cx="10" cy="15.5" r="1.6" />
                                 </svg>
                               </button>
-                            </div>
-                          </td>
+                            </td>
+                          </>
                         ) : (
                           <td
-                            colSpan={isReviewStage ? 3 : 1}
-                            className="px-2 text-center align-middle"
+                            colSpan={isReviewStage ? 3 : 2}
+                            className="px-2 text-center align-middle border-l border-slate-300"
                           >
                             <span className="text-[10px] text-slate-500 font-medium whitespace-nowrap">
                               {productionActionHint(item.status, item.options as Record<string, unknown> | null)}
@@ -1353,7 +1546,9 @@ export default function DeptOrderPanel() {
                   void handleRevertAccept(row);
                 }}
               >
-                ↺ 신청검토 복구 · 묶음발주 취소
+                {productionLine === 'dept-master' || productionLine === 'sign'
+                  ? '↺ 묶음발주 취소'
+                  : '↺ 신청검토 복구 · 묶음발주 취소'}
               </button>
             ) : (
               <button
@@ -1364,11 +1559,15 @@ export default function DeptOrderPanel() {
                   const row = requests.find((r) => r.id === actionMenu.id);
                   setActionMenu(null);
                   if (!row) return;
+                  if (useSimpleCancel) {
+                    void handleCancelConfirm(row);
+                    return;
+                  }
                   setRejectTarget(row);
                   setRejectReason('');
                 }}
               >
-                신청반려
+                {useSimpleCancel ? '신청취소' : '신청반려'}
               </button>
             )}
           </div>,
@@ -1435,16 +1634,43 @@ export default function DeptOrderPanel() {
       {batchShippingOpen && (
         <ProductionBatchShippingModal
           open
-          showApplyScope
+          showApplyScope={
+            productionLine !== 'dept-master' && pendingOrderRequests.length > 1
+          }
           categoryScope={batchShippingCategoryScope}
+          addressLoadMode="companySelect"
+          defaultReceiverName={String(currentUser?.name || '').trim()}
+          defaultReceiverPhone={String(currentUser?.extension || '').trim()}
+          defaultDetailExtra={[
+            '한국생산성본부인증원',
+            String(currentUser?.unit?.unit_name || '').trim(),
+          ]
+            .filter(Boolean)
+            .join(' ')}
           totalCount={pendingOrderRequests.length}
           unenteredCount={batchShippingUnenteredCount}
           enteredCount={batchShippingEnteredCount}
           totalJebonCount={pendingOrderRequests.length}
           deferredCount={batchShippingUnenteredCount}
           saving={ordering}
-          title="묶음 배송지 입력 후 발주"
-          description="묶음 발주할 건의 실배송지를 확인 및 일괄 적용합니다."
+          reviewSnapshot={
+            pendingOrderRequests.length === 1 ? pendingOrderRequests[0] : null
+          }
+          batchReviewItems={
+            pendingOrderRequests.length > 1 ? pendingOrderRequests : null
+          }
+          title={
+            pendingOrderRequests.length === 1
+              ? '단일발주서 배송지 입력 후 발주'
+              : '묶음 배송지 입력 후 발주'
+          }
+          description={
+            productionLine === 'dept-master'
+              ? '실배송지를 입력한 뒤 발주합니다. 수령인·내선은 발주 담당자 정보로 자동 입력됩니다.'
+              : pendingOrderRequests.length === 1
+                ? '세부명세를 확인한 뒤 실배송지를 입력·수정하고 발주합니다.'
+                : '묶음 발주할 건의 실배송지를 확인 및 일괄 적용합니다.'
+          }
           submitLabel="배송지 적용 후 발주"
           onClose={() => {
             void closeBatchShippingModal();
@@ -1452,6 +1678,410 @@ export default function DeptOrderPanel() {
           onSubmit={handleBatchShippingBeforeOrder}
         />
       )}
+
+      {singleOrderReview &&
+        (() => {
+          const { row, shipping } = singleOrderReview;
+          const opts = (row.options || {}) as Record<string, any>;
+          const plate = opts.plateMasterInfo as
+            | { label?: string; size?: string }
+            | undefined;
+          const projectLabel = String(opts.certType || '').includes('ISO')
+            ? opts.isoCompanyName
+            : opts.projectName;
+          const deliveryMode = resolveDeliveryMode({
+            category: row.category,
+            options: opts,
+          });
+          const receiverName = String(
+            shipping?.receiverName ?? opts.receiverName ?? ''
+          ).trim();
+          const receiverPhone = String(
+            shipping?.receiverPhone ?? opts.receiverPhone ?? ''
+          ).trim();
+          const addrPreview =
+            (shipping
+              ? buildProductionShippingAddress(shipping)
+              : buildProductionShippingAddress({
+                  shippingZipCode: String(opts.shippingZipCode || ''),
+                  shippingAddressRoad: String(opts.shippingAddressRoad || ''),
+                  shippingAddressDetail: String(opts.shippingAddressDetail || ''),
+                  shippingAddress: String(opts.shippingAddress || ''),
+                })) || '-';
+          const companyLabel = String(
+            shipping?.companyAddressLabel ?? opts.companyAddressLabel ?? ''
+          ).trim();
+          const dash = (v: unknown) => {
+            const s = String(v ?? '').trim();
+            return s || '-';
+          };
+          const plateText = plate
+            ? `${plate.label || '-'} (${plate.size || '-'})`
+            : '-';
+          return (
+            <div className="fixed inset-0 z-[125] flex items-center justify-center p-3 bg-slate-900/50 backdrop-blur-sm">
+              <div className="bg-white rounded-2xl shadow-2xl w-full max-w-6xl max-h-[90vh] flex flex-col overflow-hidden border border-slate-200">
+                <div className="shrink-0 px-5 pt-3 pb-2 space-y-2.5">
+                  <div>
+                    <h3 className="text-lg font-black text-slate-900">
+                      단일발주서 배송지 확인 후 발주
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5 font-semibold leading-snug">
+                      [{row.postNumber}] 세부명세를 확인한 뒤 등록된 실배송지로 발주합니다.
+                    </p>
+                  </div>
+
+                  {row.category === 'SIGN' ? (
+                    <div className="space-y-1.5">
+                      <h4 className="font-black text-slate-800 text-base tracking-tight flex items-center gap-1.5">
+                        <span className="w-1.5 h-3.5 bg-blue-600 rounded-sm" />
+                        📛 현판 / 명판 / 상패 제작 및 인증 세부 명세
+                      </h4>
+                      <div className="overflow-x-auto rounded-lg border border-slate-200">
+                        <table className="w-full min-w-[52rem] table-fixed border-collapse text-left">
+                          <thead className="bg-slate-100 text-slate-700">
+                            <tr className="text-[11px] font-black whitespace-nowrap h-9">
+                              <th className="px-2 py-1.5 w-[5rem]">신청자</th>
+                              <th className="px-2 py-1.5 w-[7.5rem]">1. 인증종류</th>
+                              <th className="px-2 py-1.5 w-[9.5rem]">2. 등급</th>
+                              <th className="px-2 py-1.5 w-[8rem]">3. 품목</th>
+                              <th className="px-2 py-1.5 w-[8.5rem]">4. 프로젝트명</th>
+                              <th className="px-2 py-1.5 w-[7rem]">5. 인증번호</th>
+                              <th className="px-2 py-1.5 w-[10rem]">6. 유효기간</th>
+                            </tr>
+                          </thead>
+                          <tbody className="bg-white text-xs font-semibold text-slate-800">
+                            <tr className="h-9">
+                              <td className="px-2 py-1 whitespace-nowrap truncate" title={dash(row.userName)}>
+                                {dash(row.userName)}
+                              </td>
+                              <td className="px-2 py-1 whitespace-nowrap truncate" title={dash(opts.certType)}>
+                                {dash(opts.certType)}
+                              </td>
+                              <td className="px-2 py-1 whitespace-nowrap truncate" title={dash(opts.certLevel)}>
+                                {dash(opts.certLevel)}
+                              </td>
+                              <td className="px-2 py-1 whitespace-nowrap truncate" title={plateText}>
+                                {plateText}
+                              </td>
+                              <td className="px-2 py-1 whitespace-nowrap truncate" title={dash(projectLabel)}>
+                                {dash(projectLabel)}
+                              </td>
+                              <td className="px-2 py-1 whitespace-nowrap truncate" title={dash(opts.certNumber)}>
+                                {dash(opts.certNumber)}
+                              </td>
+                              <td
+                                className="px-2 py-1 whitespace-nowrap truncate"
+                                title={dash(displaySignValidPeriod(opts.formattedValidPeriod))}
+                              >
+                                {dash(displaySignValidPeriod(opts.formattedValidPeriod))}
+                              </td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  ) : row.category === 'JEBON' ? (
+                    <div className="space-y-1.5">
+                      <h4 className="font-black text-slate-800 text-base tracking-tight flex items-center gap-1.5">
+                        <span className="w-1.5 h-3.5 bg-blue-600 rounded-sm" />
+                        📚 제본 인쇄 도서 제작 명세
+                      </h4>
+                      <div className="overflow-x-auto rounded-lg border border-slate-200">
+                        <table className="w-full min-w-[56rem] table-fixed border-collapse text-left">
+                          <thead className="bg-slate-100 text-slate-700">
+                            <tr className="text-[11px] font-black whitespace-nowrap h-9">
+                              <th className="px-2 py-1.5 w-[5rem]">신청자</th>
+                              <th className="px-2 py-1.5 w-[7rem]">1. 제본종류</th>
+                              <th className="px-2 py-1.5 w-[5.5rem]">2. 인증단계</th>
+                              <th className="px-2 py-1.5 w-[8.5rem]">3. 프로젝트명</th>
+                              <th className="px-2 py-1.5 w-[7rem]">4. 표지일자</th>
+                              <th className="px-2 py-1.5 w-[7.5rem]">5. 판형</th>
+                              <th className="px-2 py-1.5 w-[6.5rem]">6. 표지</th>
+                              <th className="px-2 py-1.5 w-[6.5rem]">7. 본문</th>
+                            </tr>
+                          </thead>
+                          <tbody className="bg-white text-xs font-semibold text-slate-800">
+                            {(() => {
+                              const typeCode = String(opts.jebonSizeType || '').trim();
+                              const sizeSpec = String(opts.jebonSize || '').trim();
+                              let sizeKind = typeCode;
+                              let sizeOnly = sizeSpec;
+                              if (!typeCode && sizeSpec) {
+                                if (/×|mm|절|\d/.test(sizeSpec) && sizeSpec.length > 3) {
+                                  sizeKind = '';
+                                  sizeOnly = sizeSpec;
+                                } else {
+                                  sizeKind = sizeSpec;
+                                  sizeOnly = '';
+                                }
+                              } else if (typeCode && sizeSpec && sizeSpec !== typeCode) {
+                                sizeOnly = sizeSpec;
+                              } else if (typeCode && (!sizeSpec || sizeSpec === typeCode)) {
+                                sizeOnly = '';
+                              }
+                              const sizeBrief =
+                                [sizeKind, sizeOnly].filter(Boolean).join(' · ') || '-';
+                              const pageBrief = (fromAtt: unknown, count: unknown) => {
+                                if (fromAtt === true || fromAtt === 'true') return '첨부파일';
+                                const n = String(count || '').trim();
+                                return n ? `${n}면` : '';
+                              };
+                              const coverBrief =
+                                [
+                                  String(opts.coverColor || '').trim(),
+                                  pageBrief(opts.coverPageFromAttachment, opts.coverPageCount),
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ') || '-';
+                              const innerBrief =
+                                [
+                                  String(opts.innerColor || '').trim(),
+                                  pageBrief(opts.innerPageFromAttachment, opts.innerPageCount),
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ') || '-';
+                              const project = dash(opts.jebonBuildingName || opts.coverName);
+                              return (
+                                <tr className="h-9">
+                                  <td
+                                    className="px-2 py-1 whitespace-nowrap truncate"
+                                    title={dash(row.userName)}
+                                  >
+                                    {dash(row.userName)}
+                                  </td>
+                                  <td
+                                    className="px-2 py-1 whitespace-nowrap truncate"
+                                    title={dash(opts.certType)}
+                                  >
+                                    {dash(opts.certType)}
+                                  </td>
+                                  <td
+                                    className="px-2 py-1 whitespace-nowrap truncate"
+                                    title={dash(opts.certPhase)}
+                                  >
+                                    {dash(opts.certPhase)}
+                                  </td>
+                                  <td
+                                    className="px-2 py-1 whitespace-nowrap truncate"
+                                    title={project}
+                                  >
+                                    {project}
+                                  </td>
+                                  <td
+                                    className="px-2 py-1 whitespace-nowrap truncate"
+                                    title={dash(opts.formattedCompDate)}
+                                  >
+                                    {dash(opts.formattedCompDate)}
+                                  </td>
+                                  <td
+                                    className="px-2 py-1 whitespace-nowrap truncate"
+                                    title={sizeBrief}
+                                  >
+                                    {sizeBrief}
+                                  </td>
+                                  <td
+                                    className="px-2 py-1 whitespace-nowrap truncate"
+                                    title={coverBrief}
+                                  >
+                                    {coverBrief}
+                                  </td>
+                                  <td
+                                    className="px-2 py-1 whitespace-nowrap truncate"
+                                    title={innerBrief}
+                                  >
+                                    {innerBrief}
+                                  </td>
+                                </tr>
+                              );
+                            })()}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  ) : row.category === 'PRINT' ? (
+                    <div className="space-y-1.5">
+                      <h4 className="font-black text-slate-800 text-base tracking-tight flex items-center gap-1.5">
+                        <span className="w-1.5 h-3.5 bg-blue-600 rounded-sm" />
+                        📜 기성서식 및 제작성 소모품 청구 명세
+                      </h4>
+                      <div className="overflow-x-auto rounded-lg border border-slate-200">
+                        <table className="w-full min-w-[48rem] table-fixed border-collapse text-left">
+                          <thead className="bg-slate-100 text-slate-700">
+                            <tr className="text-[11px] font-black whitespace-nowrap h-9">
+                              <th className="px-2 py-1.5 w-[5rem]">신청자</th>
+                              <th className="px-2 py-1.5 w-[11rem]">1. 선택물품 정보/규격</th>
+                              <th className="px-2 py-1.5 w-[9rem]">2. 인쇄 제작 문구1</th>
+                              <th className="px-2 py-1.5 w-[9rem]">3. 인쇄 제작 문구2</th>
+                              <th className="px-2 py-1.5 w-[5.5rem]">4. 신청수량</th>
+                            </tr>
+                          </thead>
+                          <tbody className="bg-white text-xs font-semibold text-slate-800">
+                            {(() => {
+                              const itemSpec = dash(
+                                formatPrintItemInfoSpec(
+                                  opts as Record<string, unknown>
+                                )
+                              );
+                              const unitRaw = String(
+                                (opts.printItemMasterInfo as { unitLabel?: string } | undefined)
+                                  ?.unitLabel || ''
+                              ).trim();
+                              const unit =
+                                unitRaw.replace(/\([^)]*\)/g, '').trim() ||
+                                unitRaw ||
+                                'EA';
+                              const qtyLabel =
+                                row.quantity != null
+                                  ? `${row.quantity}${unit}`
+                                  : '-';
+                              return (
+                                <tr className="h-9">
+                                  <td
+                                    className="px-2 py-1 whitespace-nowrap truncate"
+                                    title={dash(row.userName)}
+                                  >
+                                    {dash(row.userName)}
+                                  </td>
+                                  <td
+                                    className="px-2 py-1 whitespace-nowrap truncate"
+                                    title={itemSpec}
+                                  >
+                                    {itemSpec}
+                                  </td>
+                                  <td
+                                    className="px-2 py-1 whitespace-nowrap truncate"
+                                    title={dash(opts.printItemDetails)}
+                                  >
+                                    {dash(opts.printItemDetails)}
+                                  </td>
+                                  <td
+                                    className="px-2 py-1 whitespace-nowrap truncate"
+                                    title={dash(opts.printDeliveryDetails)}
+                                  >
+                                    {dash(opts.printDeliveryDetails)}
+                                  </td>
+                                  <td
+                                    className="px-2 py-1 whitespace-nowrap truncate"
+                                    title={qtyLabel}
+                                  >
+                                    {qtyLabel}
+                                  </td>
+                                </tr>
+                              );
+                            })()}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      <h4 className="font-black text-slate-800 text-base tracking-tight flex items-center gap-1.5">
+                        <span className="w-1.5 h-3.5 bg-blue-600 rounded-sm" />
+                        신청 요약
+                      </h4>
+                      <div className="overflow-x-auto rounded-lg border border-slate-200">
+                        <table className="w-full table-fixed border-collapse text-left">
+                          <thead className="bg-slate-100 text-slate-700">
+                            <tr className="text-[11px] font-black whitespace-nowrap h-9">
+                              <th className="px-2 py-1.5">관리용 제목</th>
+                              <th className="px-2 py-1.5 w-[8rem]">분류</th>
+                              <th className="px-2 py-1.5 w-[5rem]">수량</th>
+                            </tr>
+                          </thead>
+                          <tbody className="bg-white text-xs font-semibold text-slate-800">
+                            <tr className="h-9">
+                              <td className="px-2 py-1 truncate" title={dash(row.title)}>
+                                {dash(row.title)}
+                              </td>
+                              <td className="px-2 py-1 truncate">
+                                {dash(getCategoryLabel(row.category))}
+                              </td>
+                              <td className="px-2 py-1">{dash(row.quantity)}</td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2 text-sm px-0.5">
+                    {deliveryMode === 'HQ_RECEIVE' ? (
+                      <span className="inline-flex items-center gap-1 font-bold text-amber-800 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200">
+                        인증원 수령 선택건
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 font-bold text-sky-800 bg-sky-50 px-2 py-0.5 rounded-md border border-sky-200">
+                        실배송지 입력건
+                      </span>
+                    )}
+                    <span className="text-xs font-medium text-slate-500">
+                      아래 실배송지를 확인한 뒤 발주하세요.
+                    </span>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <h4 className="font-black text-slate-800 text-base tracking-tight flex items-center gap-1.5">
+                      <span className="w-1.5 h-3.5 bg-blue-600 rounded-sm" />
+                      🚚 최종 제작 사양 배송 주소지
+                    </h4>
+                    <div className="overflow-x-auto rounded-lg border border-slate-200">
+                      <table className="w-full min-w-[40rem] table-fixed border-collapse text-left">
+                        <thead className="bg-slate-100 text-slate-700">
+                          <tr className="text-[11px] font-black whitespace-nowrap h-9">
+                            <th className="px-2 py-1.5 w-[6rem]">수령인</th>
+                            <th className="px-2 py-1.5 w-[7rem]">연락처</th>
+                            {companyLabel ? (
+                              <th className="px-2 py-1.5 w-[7rem]">전사 공통주소</th>
+                            ) : null}
+                            <th className="px-2 py-1.5">배송지</th>
+                          </tr>
+                        </thead>
+                        <tbody className="bg-white text-xs font-semibold text-slate-800">
+                          <tr className="h-9">
+                            <td className="px-2 py-1 whitespace-nowrap truncate" title={dash(receiverName)}>
+                              {dash(receiverName)}
+                            </td>
+                            <td className="px-2 py-1 whitespace-nowrap truncate" title={dash(receiverPhone)}>
+                              {dash(receiverPhone)}
+                            </td>
+                            {companyLabel ? (
+                              <td className="px-2 py-1 whitespace-nowrap truncate" title={companyLabel}>
+                                {companyLabel}
+                              </td>
+                            ) : null}
+                            <td className="px-2 py-1 whitespace-nowrap truncate" title={addrPreview}>
+                              {addrPreview}
+                            </td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="shrink-0 px-5 py-2.5 border-t border-slate-100 flex justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={ordering}
+                    onClick={() => void closeSingleOrderReview()}
+                    className="px-3.5 py-2 rounded-lg text-xs font-black text-slate-500 bg-slate-100 hover:bg-slate-200 disabled:opacity-50"
+                  >
+                    취소
+                  </button>
+                  <button
+                    type="button"
+                    disabled={ordering}
+                    onClick={() => void confirmSingleOrderReview()}
+                    className="px-3.5 py-2 rounded-lg text-xs font-black text-white bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50"
+                  >
+                    {ordering ? '발주 처리 중…' : '이대로 발주 진행'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
       {detailItem && (
         <ProductionRequestDetailModal

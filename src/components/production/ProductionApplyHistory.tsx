@@ -356,7 +356,13 @@ export default function ProductionApplyHistory() {
           `${item.quantity}${formatQuantityUnit(item)}`,
           String(opts.vendor || '').trim() || '-',
           item.statusChangedAt ? getKSTDateString(item.statusChangedAt) : '-',
-          productionStatusLabel(item.status, opts, 'applicant', item.category),
+          productionStatusLabel(
+            item.status,
+            opts,
+            'applicant',
+            item.category,
+            Boolean((item as { isArchived?: boolean }).isArchived)
+          ),
         ]);
       });
 
@@ -734,7 +740,8 @@ export default function ProductionApplyHistory() {
                       item.status,
                       opts,
                       'applicant',
-                      item.category
+                      item.category,
+                      Boolean((item as { isArchived?: boolean }).isArchived)
                     );
                     const isDirectShipDone =
                       item.status === PRODUCTION_STATUS.VERIFIED &&

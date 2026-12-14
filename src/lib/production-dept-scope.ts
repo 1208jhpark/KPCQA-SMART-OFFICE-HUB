@@ -1,6 +1,8 @@
 /**
  * 제작물 부서 스코프 — OrgUnit.id 우선, unitId 없는 레거시만 deptName 폴백.
  * admin/units 에서 조직명만 바꿔도 id가 같으면 필터·권한이 따라갑니다.
+ *
+ * LV_1: authorize 가드가 TOTAL로 승격해도 로그인 부서 보드만 (부서 없으면 null).
  */
 
 import prisma from '@/lib/prisma';
@@ -13,6 +15,105 @@ export type ProductionDeptScope = {
   scopeNames: string[];
   viewScope: string;
 };
+
+export type ProductionScopeAuth = {
+  user: { unit?: { id: string; unit_name: string } | null };
+  unitsList?: unknown[];
+  permission: {
+    viewScope?: string;
+    editScope?: string;
+    myRole?: string;
+    isMaster?: boolean;
+  };
+};
+
+/** 소속 미설정 — 스케줄러·주차권 등과 동일 문구 */
+export const PRODUCTION_NO_UNIT_MESSAGE = '소속 정보가 없습니다.';
+
+/**
+ * 제작 부서 보드용 스코프 키.
+ * - LV_1: 항상 DEPT(본인 부서+직계 하위) — auth TOTAL 승격 무시
+ * - 메뉴 Master 쓰기: TOTAL
+ * - 그 외: Interface view/editScope
+ */
+export function productionEffectiveDeptScopeKey(
+  permission: ProductionScopeAuth['permission'],
+  mode: 'view' | 'write'
+): string {
+  if (permission?.myRole === 'LV_1') return 'DEPT';
+  if (mode === 'write' && permission?.isMaster) return 'TOTAL';
+  if (mode === 'write') {
+    return String(permission?.editScope || permission?.viewScope || 'DEPT').toUpperCase();
+  }
+  return String(permission?.viewScope || 'DEPT').toUpperCase();
+}
+
+export function resolveProductionScopeFromUnits(
+  myUnit: { id: string; unit_name: string },
+  allUnits: Array<{ id: string; unit_name: string; parent_id: string | null }>,
+  viewScopeRaw: string
+): ProductionDeptScope {
+  const viewScope = String(viewScopeRaw || 'DEPT').toUpperCase();
+  const scopeUnits: ProductionScopeUnit[] = [];
+  const seen = new Set<string>();
+
+  const push = (u: { id: string; unit_name: string } | null | undefined) => {
+    if (!u?.id || !u.unit_name || seen.has(u.id)) return;
+    seen.add(u.id);
+    scopeUnits.push({ id: u.id, unit_name: u.unit_name });
+  };
+
+  push({ id: myUnit.id, unit_name: myUnit.unit_name });
+
+  if (viewScope === 'DEPT') {
+    allUnits
+      .filter((u) => u.parent_id === myUnit.id)
+      .sort((a, b) => a.unit_name.localeCompare(b.unit_name, 'ko'))
+      .forEach((c) => push(c));
+  } else if (viewScope === 'TOTAL') {
+    const children: ProductionScopeUnit[] = [];
+    const walk = (parentId: string) => {
+      allUnits
+        .filter((u) => u.parent_id === parentId)
+        .forEach((c) => {
+          children.push({ id: c.id, unit_name: c.unit_name });
+          walk(c.id);
+        });
+    };
+    walk(myUnit.id);
+    children
+      .sort((a, b) => a.unit_name.localeCompare(b.unit_name, 'ko'))
+      .forEach((c) => push(c));
+  }
+
+  return {
+    myUnit: { id: myUnit.id, unit_name: myUnit.unit_name },
+    scopeUnits,
+    scopeNames: scopeUnits.map((u) => u.unit_name),
+    viewScope,
+  };
+}
+
+/** null = 소속 미설정 */
+export function resolveProductionDeptScopeFromAuth(
+  auth: ProductionScopeAuth,
+  mode: 'view' | 'write'
+): ProductionDeptScope | null {
+  const myUnit = auth.user?.unit;
+  if (!myUnit?.id || !myUnit.unit_name) return null;
+
+  const allUnits = (auth.unitsList || []).map((u: any) => ({
+    id: u.id as string,
+    unit_name: u.unit_name as string,
+    parent_id: (u.parent_id ?? null) as string | null,
+  }));
+
+  return resolveProductionScopeFromUnits(
+    { id: myUnit.id, unit_name: myUnit.unit_name },
+    allUnits,
+    productionEffectiveDeptScopeKey(auth.permission, mode)
+  );
+}
 
 export type ProductionDeptRowRef = {
   unitId?: string | null;

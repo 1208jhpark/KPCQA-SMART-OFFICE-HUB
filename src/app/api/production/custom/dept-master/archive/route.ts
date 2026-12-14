@@ -7,21 +7,23 @@ import {
 import {
   buildProductionDeptScopeWhere,
   isProductionScopeEmpty,
+  PRODUCTION_NO_UNIT_MESSAGE,
+  resolveProductionDeptScopeFromAuth,
   withProductionDeptDisplayNames,
 } from '@/lib/production-dept-scope';
+import {
+  productionCategoryWhere,
+  productionDeptFamilyPaths,
+  resolveAccessibleProductionCategories,
+} from '@/lib/production-line';
 
 export const dynamic = 'force-dynamic';
 
 const READ_PATHS = [
-  '/production/custom/dept-master/order',
-  '/production/custom/dept-master/inspection',
-  '/production/custom/dept-master/settlement',
-  '/production/custom/dept-master/archive',
+  ...productionDeptFamilyPaths(),
   '/production/custom/admin/dashboard',
   '/production/custom/admin/archive',
 ];
-
-type ScopeUnit = { id: string; unit_name: string };
 
 function asOptionsRecord(value: unknown): Record<string, unknown> {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
@@ -76,78 +78,25 @@ function resolveBatchAppliedAt(items: Array<{ createdAt: Date; updatedAt: Date; 
   return updated.length > 0 ? new Date(Math.min(...updated)).toISOString() : null;
 }
 
-function resolveScopeFromUnits(
-  myUnit: { id: string; unit_name: string },
-  allUnits: Array<{ id: string; unit_name: string; parent_id: string | null }>,
-  viewScopeRaw: string
-): { myUnit: ScopeUnit; scopeUnits: ScopeUnit[]; scopeNames: string[]; viewScope: string } {
-  const viewScope = String(viewScopeRaw || 'DEPT').toUpperCase();
-  const scopeUnits: ScopeUnit[] = [];
-  const seen = new Set<string>();
-
-  const push = (u: { id: string; unit_name: string } | null | undefined) => {
-    if (!u?.id || !u.unit_name || seen.has(u.id)) return;
-    seen.add(u.id);
-    scopeUnits.push({ id: u.id, unit_name: u.unit_name });
-  };
-
-  push({ id: myUnit.id, unit_name: myUnit.unit_name });
-
-  if (viewScope === 'DEPT') {
-    allUnits
-      .filter((u) => u.parent_id === myUnit.id)
-      .sort((a, b) => a.unit_name.localeCompare(b.unit_name, 'ko'))
-      .forEach((c) => push(c));
-  } else if (viewScope === 'TOTAL') {
-    const children: ScopeUnit[] = [];
-    const walk = (parentId: string) => {
-      allUnits
-        .filter((u) => u.parent_id === parentId)
-        .forEach((c) => {
-          children.push({ id: c.id, unit_name: c.unit_name });
-          walk(c.id);
-        });
-    };
-    walk(myUnit.id);
-    children
-      .sort((a, b) => a.unit_name.localeCompare(b.unit_name, 'ko'))
-      .forEach((c) => push(c));
-  }
-
-  return {
-    myUnit: { id: myUnit.id, unit_name: myUnit.unit_name },
-    scopeUnits,
-    scopeNames: scopeUnits.map((u) => u.unit_name),
-    viewScope,
-  };
-}
-
 /** [GET] 마스터 정산완료 이관 후 부서 보관함 (조회 전용) */
 export async function GET() {
   try {
     const auth = await authorizeAnyMenuPaths(READ_PATHS);
 
-    const myUnit = auth.user.unit;
-    if (!myUnit?.id || !myUnit.unit_name) {
-      return NextResponse.json(
-        { error: '부서 정보가 등록되지 않은 사용자입니다.' },
-        { status: 403 }
-      );
+    const scope = resolveProductionDeptScopeFromAuth(auth, 'view');
+    if (!scope) {
+      return NextResponse.json({ error: PRODUCTION_NO_UNIT_MESSAGE }, { status: 403 });
     }
 
-    const allUnits = (auth.unitsList || []).map((u: any) => ({
-      id: u.id as string,
-      unit_name: u.unit_name as string,
-      parent_id: (u.parent_id ?? null) as string | null,
-    }));
-
-    const scope = resolveScopeFromUnits(
-      { id: myUnit.id, unit_name: myUnit.unit_name },
-      allUnits,
-      auth.permission.viewScope
+    const allowedCategories = resolveAccessibleProductionCategories(
+      auth,
+      'archive'
     );
-
-    if (scope.viewScope === 'NONE' || isProductionScopeEmpty(scope)) {
+    if (
+      scope.viewScope === 'NONE' ||
+      isProductionScopeEmpty(scope) ||
+      (Array.isArray(allowedCategories) && allowedCategories.length === 0)
+    ) {
       return NextResponse.json({
         batches: [],
         scopeUnits: scope.scopeUnits,
@@ -157,6 +106,7 @@ export async function GET() {
     }
 
     const scopeWhere = buildProductionDeptScopeWhere(scope);
+    const categoryWhere = productionCategoryWhere(allowedCategories);
     const requests = await withProductionDeptDisplayNames(
       await prisma.productionRequest.findMany({
         where: {
@@ -165,6 +115,7 @@ export async function GET() {
             { status: 'VERIFIED' },
             { batchId: { not: null } },
             ...(scopeWhere ? [scopeWhere] : []),
+            ...(categoryWhere ? [categoryWhere] : []),
           ],
         },
         orderBy: { updatedAt: 'desc' },

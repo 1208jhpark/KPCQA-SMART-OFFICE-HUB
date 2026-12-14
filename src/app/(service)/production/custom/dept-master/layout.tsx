@@ -8,5 +8,5 @@ export default function ProductionDeptMasterLayout({
 }: {
   children: React.ReactNode;
 }) {
-  return <ProductionDeptShell>{children}</ProductionDeptShell>;
+  return <ProductionDeptShell line="dept-master">{children}</ProductionDeptShell>;
 }

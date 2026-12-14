@@ -34,6 +34,7 @@ import {
   buildOfficeKeywordMasterLabels,
   sanitizeOfficeProductAliases,
   collectOfficeAliasLearnPairs,
+  pickOfficeStatementSheetNames,
   type OfficeDbItemSource,
 } from '@/lib/production-office-statement-match';
 
@@ -73,6 +74,11 @@ type Props = {
   categoryStatementFiles?: StatementFileRecord[];
   categoryName?: string;
   onSaved: () => void;
+  /**
+   * 부서 보드(사무용품): 거래명세표 엑셀에서 이 힌트와 맞는 부서 탭만 사용.
+   * 비우면(마스터 등) 합계 제외 전 부서 탭을 사용.
+   */
+  deptSheetHints?: string[];
 };
 
 type CertMasterOption = {
@@ -171,6 +177,7 @@ export default function ProductionStatementCompareModal({
   categoryStatementFiles = [],
   categoryName,
   onSaved,
+  deptSheetHints,
 }: Props) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [loadingMasterFile, setLoadingMasterFile] = useState(false);
@@ -214,21 +221,161 @@ export default function ProductionStatementCompareModal({
     Record<string, { rowIndex: number; unitPrice?: number }>
   >({});
   const [editingPriceItemId, setEditingPriceItemId] = useState<string | null>(null);
+  const [editingPriceMemberIds, setEditingPriceMemberIds] = useState<string[]>([]);
   const [priceInputDraft, setPriceInputDraft] = useState<string>('');
   const [approveDialog, setApproveDialog] = useState<{
     itemId: string;
+    memberIds: string[];
     priceDraft: string;
   } | null>(null);
   /** 명세표 불일치·확인불가 목록 펼침 (기본 접힘) */
   const [statementIssuesExpanded, setStatementIssuesExpanded] = useState(false);
+  /** 파일 분석 직후 자동대조 결과 — 관리자 승인/수기 매칭 취소 시 복원 */
+  const baselineItemMatchesRef = useRef<ItemMatchResult[]>([]);
+  const baselineGroupSummariesRef = useRef<GroupMatchSummary[]>([]);
+  const baselineMatchedBatchDocPriceRef = useRef(0);
+  const baselineAllMatchedRef = useRef(false);
+  const baselineTotalDocPriceRef = useRef(0);
+
+  const captureMatchBaseline = useCallback(
+    (result: {
+      itemMatches: ItemMatchResult[];
+      groupSummaries: GroupMatchSummary[];
+      matchedBatchDocPrice: number;
+      allMatched: boolean;
+      totalDocPrice: number;
+    }) => {
+      baselineItemMatchesRef.current = result.itemMatches.map((m) => ({ ...m }));
+      baselineGroupSummariesRef.current = result.groupSummaries.map((g) => ({
+        ...g,
+        dbItemIds: [...(g.dbItemIds || [])],
+      }));
+      baselineMatchedBatchDocPriceRef.current = result.matchedBatchDocPrice;
+      baselineAllMatchedRef.current = result.allMatched;
+      baselineTotalDocPriceRef.current = result.totalDocPrice;
+    },
+    []
+  );
 
   const isJebonCategory = String(categoryKey || '').toUpperCase() === 'JEBON';
   const isOfficeCategory =
     String(categoryKey || '').toUpperCase() === 'OFFICE_SUPPLIES';
   const isPrintLikeCategory =
     String(categoryKey || '').toUpperCase() === 'PRINT' || isOfficeCategory;
+  /** 현판·제본·기타제작 수기 대조 — 관리번호 열 숨김 (NO만, 신청대기판과 동일) */
+  const hideManageNumber =
+    String(categoryKey || '').toUpperCase() === 'SIGN' ||
+    String(categoryKey || '').toUpperCase() === 'JEBON' ||
+    String(categoryKey || '').toUpperCase() === 'PRINT';
+  const dbInfoColSpan = isOfficeCategory ? 4 : hideManageNumber ? 6 : 7;
   const priceColumnLabel = isJebonCategory || isPrintLikeCategory ? '최종금액' : '확정단가';
   const priceInputLabel = isJebonCategory ? '최종 금액(원)' : '확정 단가(개당, 원)';
+
+  /** 사무용품: 발주서와 같이 동일 코드(+단가) 수량을 한 줄로 합산해 표시 */
+  type OfficeDisplayMatch = ItemMatchResult & { memberIds: string[] };
+  const officeDisplayMatches = useMemo((): OfficeDisplayMatch[] => {
+    if (!isOfficeCategory) return [];
+    const map = new Map<string, OfficeDisplayMatch>();
+    const order: string[] = [];
+    for (const m of itemMatches) {
+      const code = String(m.certType || '').replace(/\s+/g, '').trim();
+      const name = String(m.plateLabel || '').replace(/\s+/g, '').trim();
+      const qty = Number(m.quantity) || 0;
+      const supply = Number(m.docUnitPrice) || 0;
+      // 발주서와 동일하게 코드 기준 합산 (코드 없으면 제품명)
+      const key = code || `n:${name}` || m.id;
+      const prev = map.get(key);
+      if (prev) {
+        prev.quantity += qty || 1;
+        prev.docUnitPrice += supply;
+        prev.memberIds.push(m.id);
+        if (!(m.matchStatus === 'match' || m.adminOverride)) {
+          prev.matchStatus = 'mismatch';
+          prev.adminOverride = false;
+        } else if (prev.matchStatus !== 'mismatch') {
+          if (m.adminOverride) prev.adminOverride = true;
+          if (m.adminPriceSet) prev.adminPriceSet = true;
+        }
+        if (m.resultNote && !prev.resultNote.includes(m.resultNote)) {
+          prev.resultNote = prev.resultNote
+            ? `${prev.resultNote}; ${m.resultNote}`
+            : m.resultNote;
+        }
+      } else {
+        map.set(key, {
+          ...m,
+          id: key,
+          quantity: qty || 1,
+          docUnitPrice: supply,
+          memberIds: [m.id],
+        });
+        order.push(key);
+      }
+    }
+    return order.map((k) => map.get(k)!);
+  }, [isOfficeCategory, itemMatches]);
+
+  const tableMatches: Array<ItemMatchResult & { memberIds?: string[] }> =
+    isOfficeCategory ? officeDisplayMatches : itemMatches;
+
+  /** 부서 보드: 확인불가/드롭다운/합계도 자기 부서 탭만 */
+  const scopedSheetNames = useMemo(() => {
+    if (!isOfficeCategory || !deptSheetHints?.length) return null;
+    const names = Array.from(
+      new Set(
+        [
+          ...statementRows.map((r) => r.dept),
+          ...groupSummaries.map((g) => g.dept),
+        ]
+          .map((d) => String(d || '').trim())
+          .filter(Boolean)
+      )
+    );
+    const { sheets } = pickOfficeStatementSheetNames(names, deptSheetHints);
+    return sheets.length > 0 ? new Set(sheets) : null;
+  }, [isOfficeCategory, deptSheetHints, statementRows, groupSummaries]);
+
+  const scopedStatementRows = useMemo(() => {
+    if (!scopedSheetNames) return statementRows;
+    return statementRows.filter((r) => scopedSheetNames.has(String(r.dept || '').trim()));
+  }, [statementRows, scopedSheetNames]);
+
+  const scopedGroupSummaries = useMemo(() => {
+    if (!scopedSheetNames) return groupSummaries;
+    return groupSummaries.filter((g) => scopedSheetNames.has(String(g.dept || '').trim()));
+  }, [groupSummaries, scopedSheetNames]);
+
+  const scopedTotalDocPrice = useMemo(() => {
+    if (!scopedSheetNames) return totalDocPrice;
+    return scopedStatementRows.reduce((s, r) => s + (Number(r.supplyPrice) || 0), 0);
+  }, [scopedSheetNames, scopedStatementRows, totalDocPrice]);
+
+  const distributeAmountToMembers = (
+    memberIds: string[],
+    total: number
+  ): Record<string, number> => {
+    const members = itemMatches.filter((m) => memberIds.includes(m.id));
+    const qtySum = members.reduce((s, m) => s + (Number(m.quantity) || 0), 0);
+    const out: Record<string, number> = {};
+    if (members.length === 0) return out;
+    if (qtySum <= 0) {
+      members.forEach((m, i) => {
+        out[m.id] = i === 0 ? Math.max(0, total) : 0;
+      });
+      return out;
+    }
+    let allocated = 0;
+    members.forEach((m, i) => {
+      if (i === members.length - 1) {
+        out[m.id] = Math.max(0, total - allocated);
+      } else {
+        const share = Math.floor((total * (Number(m.quantity) || 0)) / qtySum);
+        allocated += share;
+        out[m.id] = share;
+      }
+    });
+    return out;
+  };
 
   const plateKeywordEntries = useMemo(
     () => Object.entries(rulesDraft.plateItemKeywords || {}),
@@ -665,17 +812,21 @@ export default function ProductionStatementCompareModal({
         const workbook = XLSX.read(data, { type: 'array' });
 
         if (isOfficeCategory) {
+          setManualOverrides({});
           const matchResult = analyzeOfficeSuppliesExcelWorkbook(
             workbook,
             (sheet) => XLSX.utils.sheet_to_json(sheet as XLSX.WorkSheet, { header: 1 }) as unknown[][],
             officeDbItems,
             currentRules,
-            manualOverrides
+            {},
+            deptSheetHints
           );
           if (matchResult.statementRows.length === 0) {
-            throw new Error(
-              '사무문구 거래명세서에서 부서 탭 품목(품명·수량·금액)을 찾지 못했습니다. 합계 탭이 아닌 부서별 시트가 있는지 확인해 주세요.'
-            );
+            const scopeMsg =
+              deptSheetHints && deptSheetHints.length > 0
+                ? `우리 부서(${deptSheetHints.join(', ')})에 해당하는 탭을 찾지 못했습니다. 명세표 시트명이 부서명과 맞는지 확인해 주세요.`
+                : '합계 탭이 아닌 부서별 시트에서 품목(품명·수량·금액)을 찾지 못했습니다.';
+            throw new Error(`사무문구 거래명세서: ${scopeMsg}`);
           }
           setStatementRows(matchResult.statementRows);
           setGroupSummaries(matchResult.groupSummaries);
@@ -683,13 +834,23 @@ export default function ProductionStatementCompareModal({
           setTotalDocPrice(matchResult.totalDocPrice);
           setMatchedBatchDocPrice(matchResult.matchedBatchDocPrice);
           setAllMatched(matchResult.allMatched);
+          captureMatchBaseline(matchResult);
+          const sheetNames = Array.from(
+            new Set(matchResult.statementRows.map((r) => r.dept).filter(Boolean))
+          );
           setLogs((prev) => [
             ...prev,
             ...matchResult.logs,
-            `✅ 멀티시트 파싱 완료: ${workbook.SheetNames.length}탭 · 품목 ${matchResult.statementRows.length}행`,
+            `✅ 파싱 완료: 사용 탭 [${sheetNames.join(', ') || '-'}] · 품목 ${matchResult.statementRows.length}행`,
             `🎯 신청 ${officeDbItems.length}건 중 ${matchResult.itemMatches.filter((m) => m.matchStatus === 'match').length}건 일치`,
           ]);
-          void persistOfficeAliasLearning(matchResult.itemMatches, matchResult.statementRows);
+          // 자동 일치분만 별칭 학습 (수기/관리자 승인은 학습하지 않음)
+          void persistOfficeAliasLearning(
+            matchResult.itemMatches.filter(
+              (m) => m.matchStatus === 'match' && !m.adminOverride
+            ),
+            matchResult.statementRows
+          );
         } else {
           const sheet = workbook.Sheets[workbook.SheetNames[0]];
           const json: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1 });
@@ -701,11 +862,12 @@ export default function ProductionStatementCompareModal({
             );
           }
 
+          setManualOverrides({});
           const matchResult = runProductionStatementMatch(
             dbItems,
             parsedRows,
             currentRules,
-            manualOverrides
+            {}
           );
           setStatementRows(parsedRows);
           setGroupSummaries(matchResult.groupSummaries);
@@ -713,6 +875,13 @@ export default function ProductionStatementCompareModal({
           setTotalDocPrice(matchResult.totalDocPrice);
           setMatchedBatchDocPrice(matchResult.matchedBatchDocPrice);
           setAllMatched(matchResult.allMatched);
+          captureMatchBaseline({
+            itemMatches: matchResult.itemMatches,
+            groupSummaries: matchResult.groupSummaries,
+            matchedBatchDocPrice: matchResult.matchedBatchDocPrice,
+            allMatched: matchResult.allMatched,
+            totalDocPrice: matchResult.totalDocPrice,
+          });
           setLogs((prev) => [
             ...prev,
             `✅ 엑셀 시트 파싱 완료: 총 ${parsedRows.length}개 품목 그룹 인식`,
@@ -737,18 +906,30 @@ export default function ProductionStatementCompareModal({
         }
 
         const data = await res.json();
-        setStatementRows(data.statementRows || []);
-        setGroupSummaries(data.groupSummaries || []);
-        setItemMatches(data.itemMatches || []);
-        setTotalDocPrice(data.totalDocPrice || 0);
-        setMatchedBatchDocPrice(
+        setManualOverrides({});
+        const pdfMatches = data.itemMatches || [];
+        const pdfGroups = data.groupSummaries || [];
+        const pdfPrice =
           data.matchedBatchDocPrice ||
-            (data.itemMatches || []).reduce(
-              (s: number, m: any) => s + getItemBatchAmount(m, categoryKey || m.category),
-              0
-            )
-        );
-        setAllMatched(data.allMatched || false);
+          pdfMatches.reduce(
+            (s: number, m: any) => s + getItemBatchAmount(m, categoryKey || m.category),
+            0
+          );
+        const pdfAll = data.allMatched || false;
+        const pdfTotal = data.totalDocPrice || 0;
+        setStatementRows(data.statementRows || []);
+        setGroupSummaries(pdfGroups);
+        setItemMatches(pdfMatches);
+        setTotalDocPrice(pdfTotal);
+        setMatchedBatchDocPrice(pdfPrice);
+        setAllMatched(pdfAll);
+        captureMatchBaseline({
+          itemMatches: pdfMatches,
+          groupSummaries: pdfGroups,
+          matchedBatchDocPrice: pdfPrice,
+          allMatched: pdfAll,
+          totalDocPrice: pdfTotal,
+        });
         setLogs(data.logs || []);
         if (!Array.isArray(data.statementRows) || data.statementRows.length === 0) {
           throw new Error(
@@ -783,6 +964,7 @@ export default function ProductionStatementCompareModal({
   };
 
   // 수기 강제 매칭 처리 (명세표 행 드롭다운 선택)
+  // ※ 별칭 학습은 하지 않음 — 잘못 선택한 수기매칭이 규칙을 오염시키면 취소 후에도 O로 고정됨
   const applyRematch = useCallback(
     (nextOverrides: Record<string, { rowIndex: number; unitPrice?: number }>) => {
       if (isOfficeCategory) {
@@ -797,7 +979,6 @@ export default function ProductionStatementCompareModal({
         setTotalDocPrice(reMatched.totalDocPrice);
         setMatchedBatchDocPrice(reMatched.matchedBatchDocPrice);
         setAllMatched(reMatched.allMatched);
-        void persistOfficeAliasLearning(reMatched.itemMatches, statementRows);
         return;
       }
       const reMatched = runProductionStatementMatch(
@@ -812,23 +993,37 @@ export default function ProductionStatementCompareModal({
       setMatchedBatchDocPrice(reMatched.matchedBatchDocPrice);
       setAllMatched(reMatched.allMatched);
     },
-    [dbItems, isOfficeCategory, officeDbItems, persistOfficeAliasLearning, rules, statementRows]
+    [dbItems, isOfficeCategory, officeDbItems, rules, statementRows]
   );
 
-  const handleAssignRowToItem = (itemId: string, rowIndex: number) => {
+  const handleAssignRowToItem = (
+    itemId: string,
+    rowIndex: number,
+    memberIds?: string[]
+  ) => {
     if (!canEdit) return alert('편집 권한이 필요합니다.');
+    const ids =
+      memberIds && memberIds.length > 0 ? memberIds : [itemId];
     const targetRow = statementRows.find((r) => r.rawIndex === rowIndex);
     const settled = getStatementSettledPrice(targetRow, categoryKey || 'SIGN');
-    const nextOverrides = {
-      ...manualOverrides,
-      [itemId]: { rowIndex, unitPrice: settled },
-    };
+    const shares = distributeAmountToMembers(ids, settled);
+    const nextOverrides = { ...manualOverrides };
+    for (const id of ids) {
+      nextOverrides[id] = {
+        rowIndex,
+        unitPrice: shares[id] ?? settled,
+      };
+    }
     setManualOverrides(nextOverrides);
     applyRematch(nextOverrides);
   };
 
-  const openAdminApproveDialog = (item: ItemMatchResult) => {
+  const openAdminApproveDialog = (
+    item: ItemMatchResult & { memberIds?: string[] }
+  ) => {
     if (!canEdit) return alert('편집 권한이 필요합니다.');
+    const memberIds =
+      item.memberIds && item.memberIds.length > 0 ? item.memberIds : [item.id];
     const suggested =
       item.docUnitPrice ||
       getStatementSettledPrice(
@@ -838,6 +1033,7 @@ export default function ProductionStatementCompareModal({
       0;
     setApproveDialog({
       itemId: item.id,
+      memberIds,
       priceDraft: suggested ? String(suggested) : '',
     });
   };
@@ -850,15 +1046,21 @@ export default function ProductionStatementCompareModal({
       return alert(`올바른 ${priceInputLabel}을(를) 입력해 주세요.`);
     }
 
+    const memberIds =
+      approveDialog.memberIds.length > 0
+        ? approveDialog.memberIds
+        : [approveDialog.itemId];
+    const shares = distributeAmountToMembers(memberIds, priceNum);
     const updated = itemMatches.map((m) => {
-      if (m.id !== approveDialog.itemId) return m;
+      if (!memberIds.includes(m.id)) return m;
+      const share = shares[m.id] ?? 0;
       return {
         ...m,
-        docUnitPrice: priceNum,
+        docUnitPrice: share,
         matchStatus: 'match' as const,
         adminOverride: true,
         adminPriceSet: true,
-        resultNote: `관리자 일치 승인 (${priceColumnLabel} ₩${priceNum.toLocaleString()})`,
+        resultNote: `관리자 일치 승인 (${priceColumnLabel} ₩${share.toLocaleString()})`,
       };
     });
     setItemMatches(updated);
@@ -867,38 +1069,105 @@ export default function ProductionStatementCompareModal({
     setApproveDialog(null);
   };
 
-  const handleAdminCancelMatch = (itemId: string) => {
+  const handleAdminCancelMatch = (itemId: string, memberIds?: string[]) => {
     if (!canEdit) return alert('편집 권한이 필요합니다.');
-    if (!confirm('관리자 승인을 취소하고 자동 대조 결과로 되돌리시겠습니까?')) return;
+    if (!confirm('관리자 승인을 취소하고 처음 자동 대조 결과로 되돌리시겠습니까?')) return;
 
+    const ids =
+      memberIds && memberIds.length > 0 ? memberIds : [itemId];
+    const idSet = new Set(ids);
     const nextOverrides = { ...manualOverrides };
-    delete nextOverrides[itemId];
+    for (const id of ids) {
+      delete nextOverrides[id];
+    }
     setManualOverrides(nextOverrides);
+
+    // 남은 수기 오버라이드가 없으면 파일 분석 직후 스냅샷으로 완전 복원
+    if (Object.keys(nextOverrides).length === 0 && baselineItemMatchesRef.current.length > 0) {
+      const restored = baselineItemMatchesRef.current.map((m) => ({ ...m }));
+      setItemMatches(restored);
+      setGroupSummaries(
+        baselineGroupSummariesRef.current.map((g) => ({
+          ...g,
+          dbItemIds: [...(g.dbItemIds || [])],
+        }))
+      );
+      setMatchedBatchDocPrice(baselineMatchedBatchDocPriceRef.current);
+      setAllMatched(baselineAllMatchedRef.current);
+      setTotalDocPrice(baselineTotalDocPriceRef.current);
+      return;
+    }
+
+    // 일부만 취소: 재매칭 후 해당 줄만 베이스라인으로 덮어씀
+    if (isOfficeCategory) {
+      const reMatched = runOfficeSuppliesStatementMatch(
+        officeDbItems,
+        statementRows,
+        nextOverrides,
+        rules.plateItemKeywords
+      );
+      const baselineMap = new Map(
+        baselineItemMatchesRef.current.map((m) => [m.id, m])
+      );
+      const merged = reMatched.itemMatches.map((m) => {
+        if (!idSet.has(m.id)) return m;
+        const base = baselineMap.get(m.id);
+        return base ? { ...base } : m;
+      });
+      setGroupSummaries(reMatched.groupSummaries);
+      setItemMatches(merged);
+      setTotalDocPrice(reMatched.totalDocPrice);
+      setMatchedBatchDocPrice(sumMatchedBatchPrice(merged));
+      setAllMatched(
+        merged.every((m) => m.matchStatus === 'match' || m.adminOverride)
+      );
+      return;
+    }
+
     applyRematch(nextOverrides);
+    if (baselineItemMatchesRef.current.length > 0) {
+      const baselineMap = new Map(
+        baselineItemMatchesRef.current.map((m) => [m.id, m])
+      );
+      setItemMatches((prev) =>
+        prev.map((m) => {
+          if (!idSet.has(m.id)) return m;
+          const base = baselineMap.get(m.id);
+          return base ? { ...base } : m;
+        })
+      );
+    }
   };
 
   // 단가 직접 수정 저장
-  const handleSaveItemPrice = (itemId: string) => {
+  const handleSaveItemPrice = (itemId: string, memberIds?: string[]) => {
     const priceNum = parseInt(priceInputDraft.replace(/[^\d]/g, ''), 10);
     if (!Number.isFinite(priceNum) || priceNum < 0) {
       return alert(`올바른 ${priceInputLabel}을(를) 입력해 주세요.`);
     }
+    const ids =
+      memberIds && memberIds.length > 0
+        ? memberIds
+        : editingPriceMemberIds.length > 0
+          ? editingPriceMemberIds
+          : [itemId];
+    const shares = distributeAmountToMembers(ids, priceNum);
     const updated = itemMatches.map((m) => {
-      if (m.id === itemId) {
-        return {
-          ...m,
-          docUnitPrice: priceNum,
-          adminOverride: true,
-          adminPriceSet: true,
-          matchStatus: 'match' as const,
-          resultNote: `관리자 ${priceColumnLabel} 직접 입력 (₩${priceNum.toLocaleString()})`,
-        };
-      }
-      return m;
+      if (!ids.includes(m.id)) return m;
+      const share = shares[m.id] ?? 0;
+      return {
+        ...m,
+        docUnitPrice: share,
+        adminOverride: true,
+        adminPriceSet: true,
+        matchStatus: 'match' as const,
+        resultNote: `관리자 ${priceColumnLabel} 직접 입력 (₩${share.toLocaleString()})`,
+      };
     });
     setItemMatches(updated);
     setMatchedBatchDocPrice(sumMatchedBatchPrice(updated));
     setEditingPriceItemId(null);
+    setEditingPriceMemberIds([]);
     setPriceInputDraft('');
   };
 
@@ -1263,7 +1532,10 @@ export default function ProductionStatementCompareModal({
                     allMatched ? 'text-emerald-700/80' : 'text-amber-800/80'
                   }`}
                 >
-                  신청 {dbItems.length}건 기준 · 명세표 {groupSummaries.length}개 품목 그룹과 대조한 결과입니다.
+                  신청 {dbItems.length}건 기준 · 명세표 {scopedGroupSummaries.length}개 품목 그룹과 대조한 결과입니다.
+                  {deptSheetHints && deptSheetHints.length > 0
+                    ? ` (부서 탭: ${Array.from(scopedSheetNames || []).join(', ') || '매칭 중'})`
+                    : ''}
                   {allMatched
                     ? ''
                     : ' 오타나 누락된 건은 우측 작업 열에서 수기 연결 또는 일치 승인이 가능합니다.'}
@@ -1278,140 +1550,176 @@ export default function ProductionStatementCompareModal({
                   </p>
                 </div>
                 <div className="bg-white p-3 rounded-2xl border border-slate-200 shadow-sm text-right">
-                  <p className="text-[10px] text-slate-400 font-bold">외주 명세표 전체 공급가액</p>
+                  <p className="text-[10px] text-slate-400 font-bold">
+                    {deptSheetHints?.length
+                      ? '우리 부서 탭 공급가액'
+                      : '외주 명세표 전체 공급가액'}
+                  </p>
                   <p className="text-lg font-black text-slate-900 font-mono">
-                    ₩{totalDocPrice.toLocaleString()}
+                    ₩{scopedTotalDocPrice.toLocaleString()}
                   </p>
                 </div>
               </div>
             </div>
 
-            {/* 명세표 기준 집계 — 일치 생략, 불일치·확인불가는 접힘 후 펼쳐 보기 */}
+            {/* 명세표 부서탭 순서 목록 — NO·품명·수량·금액·대조일치 */}
             {(() => {
-              const matchedGroups = groupSummaries.filter(
-                (g) => g.matchedDbCount > 0 && g.isAllItemMatched && g.isQtyMatched
+              const summaryByRow = new Map(
+                scopedGroupSummaries.map((g) => [g.rowIndex, g])
               );
-              const mismatchGroups = groupSummaries.filter(
-                (g) => g.matchedDbCount > 0 && !(g.isAllItemMatched && g.isQtyMatched)
-              );
-              const unverifiableGroups = groupSummaries.filter((g) => g.matchedDbCount <= 0);
-              const issueGroups = [...mismatchGroups, ...unverifiableGroups].sort(
-                (a, b) => b.matchedDbCount - a.matchedDbCount
-              );
-              const issueCount = issueGroups.length;
+              const matchedCount = scopedStatementRows.filter((r) => {
+                const g = summaryByRow.get(r.rawIndex);
+                return g && g.matchedDbCount > 0 && g.isAllItemMatched && g.isQtyMatched;
+              }).length;
+              const mismatchCount = scopedStatementRows.filter((r) => {
+                const g = summaryByRow.get(r.rawIndex);
+                return g && g.matchedDbCount > 0 && !(g.isAllItemMatched && g.isQtyMatched);
+              }).length;
+              const unverifiableCount = scopedStatementRows.filter((r) => {
+                const g = summaryByRow.get(r.rawIndex);
+                return !g || g.matchedDbCount <= 0;
+              }).length;
+              const issueCount = mismatchCount + unverifiableCount;
+              const qtyUnit = isJebonCategory ? '부' : '개';
+
+              if (scopedStatementRows.length === 0) return null;
 
               return (
             <div className="space-y-2">
               <h4 className="text-xs font-black text-slate-700 flex items-center justify-between gap-2">
                 <span>
-                  📊 명세표 품목 그룹별 청구 집계
-                  {` (일치 ${matchedGroups.length}건 / 불일치 ${mismatchGroups.length}건 / 확인불가 ${unverifiableGroups.length}건)`}
+                  📊 명세표 부서탭 품목 목록
+                  {` (일치 ${matchedCount}건 / 불일치 ${mismatchCount}건 / 확인불가 ${unverifiableCount}건)`}
                 </span>
                 <span className="text-[10px] text-indigo-600 font-bold shrink-0">
-                  * 명세서 기준 · 일치 항목은 생략
+                  * 거래명세서 탭 순서와 동일
                 </span>
               </h4>
 
-              {issueCount === 0 ? (
-                <div className="py-4 text-center text-xs font-bold text-emerald-700 bg-emerald-50/60 border border-emerald-100 rounded-2xl">
-                  명세표 기준 일치 {matchedGroups.length}건 · 불일치 0건 · 확인불가 0건.
-                  목록을 생략했습니다.
-                </div>
-              ) : (
-                <div className="rounded-2xl border border-slate-200 overflow-hidden bg-white">
-                  <button
-                    type="button"
-                    onClick={() => setStatementIssuesExpanded((v) => !v)}
-                    className="w-full flex items-center justify-between gap-3 px-4 py-3 text-left hover:bg-slate-50 transition-colors"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="text-xs font-black text-slate-800">
-                        불일치·확인불가 건 확인하기
-                      </span>
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-100 text-amber-800 shrink-0">
-                        {mismatchGroups.length > 0 && `불일치 ${mismatchGroups.length}`}
-                        {mismatchGroups.length > 0 && unverifiableGroups.length > 0 && ' · '}
-                        {unverifiableGroups.length > 0 && `확인불가 ${unverifiableGroups.length}`}
-                      </span>
-                    </div>
-                    <span
-                      className={`text-slate-500 text-sm font-black shrink-0 transition-transform ${
-                        statementIssuesExpanded ? 'rotate-180' : ''
-                      }`}
-                      aria-hidden
-                    >
-                      ▼
+              <div className="rounded-2xl border border-slate-200 overflow-hidden bg-white">
+                <button
+                  type="button"
+                  onClick={() => setStatementIssuesExpanded((v) => !v)}
+                  className="w-full flex items-center justify-between gap-3 px-4 py-3 text-left hover:bg-slate-50 transition-colors"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-xs font-black text-slate-800">
+                      {issueCount > 0
+                        ? '불일치·확인불가 건 확인하기'
+                        : '명세표 품목 목록 보기'}
                     </span>
-                  </button>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-black shrink-0 ${
+                        issueCount > 0
+                          ? 'bg-amber-100 text-amber-800'
+                          : 'bg-emerald-100 text-emerald-800'
+                      }`}
+                    >
+                      {issueCount > 0
+                        ? [
+                            mismatchCount > 0 ? `불일치 ${mismatchCount}` : '',
+                            unverifiableCount > 0
+                              ? `확인불가 ${unverifiableCount}`
+                              : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')
+                        : `전원 일치 ${matchedCount}`}
+                    </span>
+                  </div>
+                  <span
+                    className={`text-slate-500 text-sm font-black shrink-0 transition-transform ${
+                      statementIssuesExpanded ? 'rotate-180' : ''
+                    }`}
+                    aria-hidden
+                  >
+                    ▼
+                  </span>
+                </button>
 
-                  {statementIssuesExpanded && (
-                    <div className="border-t border-slate-100 p-3 max-h-56 overflow-y-auto bg-slate-50/40">
-                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
-                        {issueGroups.map((g) => {
-                          const srcRow = statementRows.find((r) => r.rawIndex === g.rowIndex);
-                          const projectHint =
-                            (srcRow?.extractedProjects && srcRow.extractedProjects[0]) || '';
-                          const cardTitle = srcRow
-                            ? formatStatementRowLabel(srcRow, rules.certTypeKeywords, {
-                                preferMasterCert: categoryKey === 'JEBON' || categoryKey === 'SIGN',
-                                category: categoryKey,
-                              }).replace(/\s*\(₩[^)]+\)\s*$/, '')
-                            : g.categoryTitle;
-                          const isUnverifiable = g.matchedDbCount <= 0;
+                {statementIssuesExpanded && (
+                  <div className="border-t border-slate-100 max-h-72 overflow-y-auto">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead className="sticky top-0 z-10 bg-slate-100 text-slate-600 font-black text-[10px]">
+                        <tr>
+                          <th className="h-9 px-2 text-center w-12 border-b border-slate-200">
+                            NO
+                          </th>
+                          <th className="h-9 px-2 text-left border-b border-slate-200">
+                            품명
+                          </th>
+                          <th className="h-9 px-2 text-center w-20 border-b border-slate-200">
+                            수량
+                          </th>
+                          <th className="h-9 px-2 text-right w-28 border-b border-slate-200">
+                            금액
+                          </th>
+                          <th className="h-9 px-2 text-center w-20 border-b border-slate-200">
+                            대조일치
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 font-medium text-slate-800">
+                        {scopedStatementRows.map((row, idx) => {
+                          const g = summaryByRow.get(row.rawIndex);
+                          const ok = Boolean(
+                            g &&
+                              g.matchedDbCount > 0 &&
+                              g.isAllItemMatched &&
+                              g.isQtyMatched
+                          );
+                          const amount =
+                            row.supplyPrice > 0
+                              ? row.supplyPrice
+                              : row.unitPrice > 0 && row.qty > 0
+                                ? row.unitPrice * row.qty
+                                : 0;
+                          const baseName =
+                            row.categoryTitle || row.rawItem || '(품명 없음)';
+                          const spec = String(row.spec || '').trim();
+                          // 드롭다운(formatStatementRowLabel)과 같이 규격 칼럼을 품명에 붙여 표시
+                          const name =
+                            spec && !baseName.includes(spec)
+                              ? `${baseName} ${spec}`
+                              : baseName;
                           return (
-                            <div
-                              key={g.rowIndex}
-                              className={`p-2.5 rounded-xl border text-xs font-bold ${
-                                isUnverifiable
-                                  ? 'bg-white border-slate-200'
-                                  : 'bg-amber-50/70 border-amber-300'
-                              }`}
+                            <tr
+                              key={row.rawIndex}
+                              className={ok ? 'bg-white' : 'bg-rose-50/50'}
                             >
-                              <div className="flex items-start justify-between gap-2 mb-1">
-                                <span className="font-black text-slate-900 truncate" title={cardTitle}>
-                                  {cardTitle}
-                                </span>
-                                <span
-                                  className={`px-1.5 py-0.5 rounded text-[10px] font-black shrink-0 ${
-                                    isUnverifiable
-                                      ? 'bg-slate-200 text-slate-700'
-                                      : 'bg-rose-100 text-rose-700'
-                                  }`}
-                                >
-                                  {isUnverifiable
-                                    ? '확인불가'
-                                    : !g.isQtyMatched
-                                      ? '수량 불일치'
-                                      : '불일치'}
-                                </span>
-                              </div>
-                              <div className="text-[11px] text-slate-600 space-y-0.5 font-bold">
-                                {projectHint && (
-                                  <p className="truncate text-slate-500" title={projectHint}>
-                                    프로젝트: {projectHint}
-                                  </p>
-                                )}
-                                <p className="font-mono">
-                                  명세 {g.docQty}
-                                  {isJebonCategory ? '부' : '개'}
-                                  {' / '}
-                                  신청매칭{' '}
-                                  <span className={g.isQtyMatched ? 'text-emerald-600' : 'text-rose-600'}>
-                                    {g.matchedDbQty}
-                                    {isJebonCategory ? '부' : '개'}
-                                  </span>
-                                  <span className="text-slate-400"> · </span>
-                                  ₩{g.docSupplyPrice.toLocaleString()}
-                                </p>
-                              </div>
-                            </div>
+                              <td className="px-2 py-2 text-center font-mono text-slate-500 tabular-nums">
+                                {idx + 1}
+                              </td>
+                              <td
+                                className="px-2 py-2 truncate max-w-[320px]"
+                                title={name}
+                              >
+                                {name}
+                              </td>
+                              <td className="px-2 py-2 text-center font-mono tabular-nums">
+                                {row.qty}
+                                {qtyUnit}
+                              </td>
+                              <td className="px-2 py-2 text-right font-mono tabular-nums">
+                                {amount > 0
+                                  ? `₩${amount.toLocaleString()}`
+                                  : '—'}
+                              </td>
+                              <td
+                                className={`px-2 py-2 text-center font-black ${
+                                  ok ? 'text-emerald-600' : 'text-rose-600'
+                                }`}
+                              >
+                                {ok ? 'O' : 'X'}
+                              </td>
+                            </tr>
                           );
                         })}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
             </div>
               );
             })()}
@@ -1419,7 +1727,7 @@ export default function ProductionStatementCompareModal({
             {/* 건별 상세 매칭 테이블 — DB신청 / 명세서 / 검수결과 */}
             <div>
               <h4 className="text-xs font-black text-slate-700 mb-2 flex items-center justify-between">
-                <span>📋 신청 건별 교차 대조 상세 ({itemMatches.length}건)</span>
+                <span>📋 신청 건별 교차 대조 상세 ({tableMatches.length}건)</span>
                 <span className="text-[11px] text-slate-400 font-normal">
                   * 검수 완료 저장 시, 각 건의 확정 단가로 시스템에 자동 반영됩니다.
                 </span>
@@ -1429,7 +1737,10 @@ export default function ProductionStatementCompareModal({
                 <table className="w-full text-left text-xs border-collapse">
                   <thead className="sticky top-0 z-10 text-[10px]">
                     <tr className="bg-slate-200/90 text-slate-700 font-black">
-                      <th colSpan={7} className="p-1.5 pl-3 text-center border-b border-r border-slate-300">
+                      <th
+                        colSpan={dbInfoColSpan}
+                        className="p-1.5 pl-3 text-center border-b border-r border-slate-300"
+                      >
                         DB 신청정보
                       </th>
                       <th colSpan={2} className="p-1.5 text-center border-b border-r border-slate-300">
@@ -1441,31 +1752,36 @@ export default function ProductionStatementCompareModal({
                     </tr>
                     <tr className="bg-slate-100 text-slate-600 font-black">
                       <th className="p-2.5 pl-3 w-10 text-center">NO</th>
-                      <th className="p-2.5 w-24">관리번호</th>
-                      <th className="p-2.5 w-16">대상자</th>
-                      <th className="p-2.5 w-24">
-                        {categoryKey === 'OFFICE_SUPPLIES'
-                          ? '부서'
-                          : categoryKey === 'PRINT'
-                            ? '제작품목'
-                            : '인증종류'}
-                      </th>
-                      <th className="p-2.5 min-w-[180px]">
-                        {categoryKey === 'OFFICE_SUPPLIES'
-                          ? '제품명(견적)'
-                          : categoryKey === 'PRINT'
-                            ? '관리용 제목'
-                            : '프로젝트명'}
-                      </th>
-                      <th className="p-2.5 w-20 text-center">
-                        {categoryKey === 'JEBON'
-                          ? '품목/판형'
-                          : categoryKey === 'OFFICE_SUPPLIES'
-                            ? '코드'
-                            : categoryKey === 'PRINT'
-                              ? '규격'
-                              : '품목/재질'}
-                      </th>
+                      {!isOfficeCategory && (
+                        <>
+                          {!hideManageNumber && (
+                            <th className="p-2.5 w-24">관리번호</th>
+                          )}
+                          <th className="p-2.5 w-16">대상자</th>
+                          <th className="p-2.5 w-24">
+                            {categoryKey === 'PRINT' ? '제작품목' : '인증종류'}
+                          </th>
+                        </>
+                      )}
+                      {isOfficeCategory ? (
+                        <>
+                          <th className="p-2.5 w-20 text-center">코드</th>
+                          <th className="p-2.5 min-w-[180px]">제품명(견적)</th>
+                        </>
+                      ) : (
+                        <>
+                          <th className="p-2.5 min-w-[180px]">
+                            {categoryKey === 'PRINT' ? '관리용 제목' : '프로젝트명'}
+                          </th>
+                          <th className="p-2.5 w-20 text-center">
+                            {categoryKey === 'JEBON'
+                              ? '품목/판형'
+                              : categoryKey === 'PRINT'
+                                ? '규격'
+                                : '품목/재질'}
+                          </th>
+                        </>
+                      )}
                       <th className="p-2.5 w-14 text-center border-r border-slate-200">수량</th>
                       <th className="p-2.5 min-w-[140px]">명세표 매칭 품목</th>
                       <th className="p-2.5 w-28 text-right border-r border-slate-200">{priceColumnLabel}</th>
@@ -1474,7 +1790,11 @@ export default function ProductionStatementCompareModal({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 font-bold text-[11px]">
-                    {itemMatches.map((item, idx) => {
+                    {tableMatches.map((item, idx) => {
+                      const memberIds =
+                        item.memberIds && item.memberIds.length > 0
+                          ? item.memberIds
+                          : [item.id];
                       const isMatched = item.matchStatus === 'match' || item.adminOverride;
                       return (
                         <tr
@@ -1482,18 +1802,35 @@ export default function ProductionStatementCompareModal({
                           className={isMatched ? 'bg-white hover:bg-slate-50/50' : 'bg-rose-50/40 hover:bg-rose-50/70'}
                         >
                           <td className="p-2.5 text-center font-mono text-slate-400">{idx + 1}</td>
-                          <td className="p-2.5 font-mono text-slate-800 text-[10px]">{item.postNumber}</td>
-                          <td className="p-2.5 text-slate-800">{item.userName}</td>
-                          <td className="p-2.5 text-slate-700 truncate max-w-[110px]" title={isOfficeCategory ? item.deptName : item.certType || item.plateLabel}>
-                            {isOfficeCategory
-                              ? item.deptName || '-'
-                              : isPrintLikeCategory
-                                ? item.plateLabel || '-'
-                                : item.certType || '-'}
-                          </td>
-                          <td className="p-2.5">
-                            {isOfficeCategory ? (
-                              <>
+                          {!isOfficeCategory && (
+                            <>
+                              {!hideManageNumber && (
+                                <td className="p-2.5 font-mono text-slate-800 text-[10px]">
+                                  {item.postNumber}
+                                </td>
+                              )}
+                              <td className="p-2.5 text-slate-800">{item.userName}</td>
+                              <td
+                                className="p-2.5 text-slate-700 truncate max-w-[110px]"
+                                title={item.certType || item.plateLabel}
+                              >
+                                {isPrintLikeCategory
+                                  ? item.plateLabel || '-'
+                                  : item.certType || '-'}
+                              </td>
+                            </>
+                          )}
+                          {isOfficeCategory ? (
+                            <>
+                              <td className="p-2.5 text-center">
+                                <span
+                                  className="text-[10px] font-mono text-indigo-700 truncate max-w-[88px] inline-block"
+                                  title={item.certType || item.plateSize || ''}
+                                >
+                                  {item.certType || item.plateSize || '-'}
+                                </span>
+                              </td>
+                              <td className="p-2.5">
                                 <span
                                   className="text-slate-900 font-black text-[11px] line-clamp-2"
                                   title={item.plateLabel}
@@ -1505,8 +1842,11 @@ export default function ProductionStatementCompareModal({
                                     명세탭: {item.docProjectName}
                                   </p>
                                 )}
-                              </>
-                            ) : (
+                              </td>
+                            </>
+                          ) : (
+                            <>
+                          <td className="p-2.5">
                               <>
                                 <span className="text-slate-900 font-black">{item.projectName}</span>
                                 {item.docProjectName && item.docProjectName !== item.projectName && (
@@ -1515,18 +1855,9 @@ export default function ProductionStatementCompareModal({
                                   </p>
                                 )}
                               </>
-                            )}
                           </td>
                           <td className="p-2.5 text-center">
                             <div className="flex flex-col items-center gap-0.5">
-                              {isOfficeCategory ? (
-                                <span
-                                  className="text-[10px] font-mono text-slate-600 truncate max-w-[88px]"
-                                  title={item.certType || item.plateSize || ''}
-                                >
-                                  {item.certType || item.plateSize || '-'}
-                                </span>
-                              ) : (
                                 <>
                                   {categoryKey === 'SIGN' && (
                                     <span
@@ -1563,9 +1894,10 @@ export default function ProductionStatementCompareModal({
                                     <span className="text-[9px] text-slate-400 font-bold">-</span>
                                   )}
                                 </>
-                              )}
                             </div>
                           </td>
+                            </>
+                          )}
                           <td className="p-2.5 text-center font-mono text-slate-700 border-r border-slate-100">
                             {item.quantity || 1}
                             {isJebonCategory ? '부' : '개'}
@@ -1575,12 +1907,18 @@ export default function ProductionStatementCompareModal({
                               value={item.matchedRowIndex ?? ''}
                               onChange={(e) => {
                                 const val = e.target.value;
-                                if (val !== '') handleAssignRowToItem(item.id, parseInt(val, 10));
+                                if (val !== '') {
+                                  handleAssignRowToItem(
+                                    item.id,
+                                    parseInt(val, 10),
+                                    memberIds
+                                  );
+                                }
                               }}
                               className="text-[10px] font-bold border border-slate-200 rounded px-1.5 py-1 outline-none bg-white max-w-full truncate"
                             >
                               <option value="">(품목 수기 선택)</option>
-                              {statementRows
+                              {scopedStatementRows
                                 .filter(
                                   (r) =>
                                     !isExcludedStatementItem(
@@ -1611,7 +1949,7 @@ export default function ProductionStatementCompareModal({
                                 />
                                 <button
                                   type="button"
-                                  onClick={() => handleSaveItemPrice(item.id)}
+                                  onClick={() => handleSaveItemPrice(item.id, memberIds)}
                                   className="text-[10px] bg-indigo-600 text-white px-1 py-0.5 rounded"
                                 >
                                   OK
@@ -1622,6 +1960,7 @@ export default function ProductionStatementCompareModal({
                                 type="button"
                                 onClick={() => {
                                   setEditingPriceItemId(item.id);
+                                  setEditingPriceMemberIds(memberIds);
                                   setPriceInputDraft(String(item.docUnitPrice || ''));
                                 }}
                                 className={`hover:underline font-mono ${
@@ -1653,19 +1992,27 @@ export default function ProductionStatementCompareModal({
                                 {isMatched ? 'O' : 'X'}
                               </span>
                               {item.adminOverride && (
-                                <span className="text-[9px] text-violet-600 font-bold leading-tight">관리자 승인</span>
+                                <span className="text-[9px] text-violet-600 font-bold leading-tight">
+                                  {item.matchStatus === 'manual' ? '수기 매칭' : '관리자 승인'}
+                                </span>
                               )}
                               {!isMatched && (
                                 <span className="text-[9px] text-rose-500 font-normal leading-tight" title={item.resultNote}>
-                                  {!item.nameMatch
-                                    ? '프로젝트명 상이'
-                                    : !item.certMatch
-                                      ? '인증 상이'
-                                      : !item.materialMatch
-                                        ? categoryKey === 'JEBON'
-                                          ? '판형 상이'
-                                          : '재질 상이'
-                                        : '확인 필요'}
+                                  {/수량\s*불일치/.test(String(item.resultNote || ''))
+                                    ? '수량 불일치'
+                                    : !item.nameMatch
+                                      ? isOfficeCategory
+                                        ? '품명 불일치'
+                                        : '프로젝트명 상이'
+                                      : !item.certMatch
+                                        ? '인증 상이'
+                                        : !item.materialMatch
+                                          ? isOfficeCategory
+                                            ? '수량 불일치'
+                                            : categoryKey === 'JEBON'
+                                              ? '판형 상이'
+                                              : '재질 상이'
+                                          : '확인 필요'}
                                 </span>
                               )}
                             </div>
@@ -1674,10 +2021,12 @@ export default function ProductionStatementCompareModal({
                             {item.adminOverride ? (
                               <button
                                 type="button"
-                                onClick={() => handleAdminCancelMatch(item.id)}
+                                onClick={() => handleAdminCancelMatch(item.id, memberIds)}
                                 className="px-2 py-0.5 bg-slate-50 text-slate-600 border border-slate-300 hover:bg-slate-100 rounded text-[10px] font-black shadow-sm"
                               >
-                                관리자 승인 취소
+                                {item.matchStatus === 'manual'
+                                  ? '수기 매칭 취소'
+                                  : '관리자 승인 취소'}
                               </button>
                             ) : !isMatched ? (
                               <button

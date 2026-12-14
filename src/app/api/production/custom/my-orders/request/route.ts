@@ -1,21 +1,41 @@
 import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import {
-  authorizeApi,
+  authorizeAnyMenuPaths,
   authErrorToResponse,
 } from '@/lib/server-auth-guard';
 import { nextProductionPostNumber } from '@/lib/production-post-number';
 import { normalizeOrgUnitCode } from '@/lib/org-unit-code';
+import { checkMenuPermission } from '@/lib/permission-utils';
+import {
+  isProductionCategoryAllowed,
+  resolveAccessibleProductionCategories,
+} from '@/lib/production-line';
+import { PRODUCTION_NO_UNIT_MESSAGE } from '@/lib/production-dept-scope';
 
 export const dynamic = 'force-dynamic';
 
-const MENU_PATH = '/production/custom/my-orders/request';
+/** my-orders/request · 라인별 apply 동일 신청 API (분류는 Access 라인으로 서버 검증) */
+const MY_ORDERS_REQUEST_PATH = '/production/custom/my-orders/request';
+const APPLY_PATHS = [
+  MY_ORDERS_REQUEST_PATH,
+  '/production/custom/dept-master/apply',
+  '/production/custom/sign/apply',
+  '/production/custom/bind/apply',
+  '/production/custom/print/apply',
+];
 
-/** [POST] 제작물 신청 — 메뉴 Access (신청은 Edit 불필요) */
+const VALID_CATEGORIES = new Set(['SIGN', 'JEBON', 'PRINT', 'OFFICE_SUPPLIES']);
+
+/** [POST] 제작물 신청 — 메뉴 Access (신청은 Edit 불필요) + 라인별 category 가드 */
 export async function POST(req: Request) {
   try {
-    const auth = await authorizeApi(MENU_PATH);
+    const auth = await authorizeAnyMenuPaths(APPLY_PATHS);
     const user = auth.user;
+
+    if (!String(user.unit_id || user.unit?.id || '').trim()) {
+      return NextResponse.json({ message: PRODUCTION_NO_UNIT_MESSAGE }, { status: 400 });
+    }
 
     const unitRow = user.unit_id
       ? await prisma.orgUnit.findUnique({
@@ -32,11 +52,52 @@ export async function POST(req: Request) {
     const body = await req.json();
     const { category, projectName, quantity, options, estimatedPrice } = body;
     const title = String(projectName || '').trim();
+    const categoryNorm = String(category || '').trim().toUpperCase();
 
-    if (!category || !title || !quantity) {
+    if (!categoryNorm || !title || !quantity) {
       return NextResponse.json(
         { message: '필수 입력값이 누락되었습니다. (품목 분류, 관리용 제목, 수량)' },
         { status: 400 }
+      );
+    }
+    if (!VALID_CATEGORIES.has(categoryNorm)) {
+      return NextResponse.json(
+        { message: '유효하지 않은 제작물 분류입니다.' },
+        { status: 400 }
+      );
+    }
+
+    /** 라인 apply Access → 해당 category만. LV_1·Master·admin은 전체 */
+    let allowedCategories = resolveAccessibleProductionCategories(auth, 'apply');
+    /**
+     * 레거시 my-orders/request만 Access인 경우(라인 apply 없음) —
+     * my-orders 삭제 전까지 전 분류 허용. 라인 Access가 하나라도 있으면 라인만.
+     */
+    if (Array.isArray(allowedCategories) && allowedCategories.length === 0) {
+      const menus = Array.isArray(auth.allMenus) ? auth.allMenus : [];
+      const units = Array.isArray(auth.unitsList) ? auth.unitsList : [];
+      const normalize = (p: string) => String(p || '').replace(/\/$/, '').toLowerCase();
+      const myOrdersMenu = menus.find(
+        (m) => normalize(String(m.path || '')) === normalize(MY_ORDERS_REQUEST_PATH)
+      );
+      const userForPerm = {
+        id: user.id,
+        email: user.email,
+        roles: user.roles,
+        dept_id: user.unit_id,
+        unit: user.unit,
+      };
+      if (
+        myOrdersMenu &&
+        checkMenuPermission(userForPerm, myOrdersMenu, menus, units).hasAccess
+      ) {
+        allowedCategories = null;
+      }
+    }
+    if (!isProductionCategoryAllowed(allowedCategories, categoryNorm)) {
+      return NextResponse.json(
+        { message: '해당 제작 라인 신청 권한이 없는 분류입니다.' },
+        { status: 403 }
       );
     }
 
@@ -54,12 +115,12 @@ export async function POST(req: Request) {
     let newRequest = null;
     let lastError: unknown = null;
     for (let attempt = 1; attempt <= 5; attempt++) {
-      const newPostNumber = await nextProductionPostNumber(category, unitCode);
+      const newPostNumber = await nextProductionPostNumber(categoryNorm, unitCode);
       try {
         newRequest = await prisma.productionRequest.create({
           data: {
             postNumber: newPostNumber,
-            category: category,
+            category: categoryNorm,
             userEmail: user.email,
             userName: user.name,
             unitId: unitRow?.id || user.unit_id || null,

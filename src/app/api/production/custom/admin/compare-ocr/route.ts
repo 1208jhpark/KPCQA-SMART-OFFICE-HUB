@@ -11,13 +11,14 @@ import {
   normalizeKo,
 } from '@/lib/production-statement-match';
 import { authorizeAnyMenuPaths, authErrorToResponse } from '@/lib/server-auth-guard';
+import { productionDeptFamilyPaths } from '@/lib/production-line';
 
 export const dynamic = 'force-dynamic';
 
 const READ_PATHS = [
   '/production/custom/admin/dashboard',
-  '/production/custom/dept-master/settlement',
-  '/production/custom/dept-master/archive',
+  ...productionDeptFamilyPaths('settlement'),
+  ...productionDeptFamilyPaths('archive'),
   '/production/custom/admin/archive',
 ];
 

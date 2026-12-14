@@ -3,6 +3,20 @@ export type BatchShippingApplyScope = 'all' | 'deferred';
 /** 신청 시 실배송지 모드 */
 export type ProductionDeliveryMode = 'CUSTOMER_DIRECT' | 'HQ_RECEIVE';
 
+/** 발주 대장 전사 공통주소 드롭다운에서 숨김 — 라벨에 '경영' 포함 (예: 12F(경영)) */
+export function isHiddenProductionCompanyAddressLabel(label: unknown): boolean {
+  return String(label || '').includes('경영');
+}
+
+/** 활성 + 발주 UI 선택 가능 전사주소 */
+export function filterSelectableProductionCompanyAddresses<
+  T extends { label?: string | null; isActive?: boolean | null },
+>(rows: T[]): T[] {
+  return rows.filter(
+    (a) => a.isActive !== false && !isHiddenProductionCompanyAddressLabel(a.label)
+  );
+}
+
 export type BatchShippingInput = {
   receiverName: string;
   receiverPhone: string;
@@ -224,5 +238,16 @@ export function withVendorDispatched(
       deptName: String(by.deptName || '').trim(),
     };
   }
+  return next;
+}
+
+/** 발주메일 송부완료(외주 발주전송) 플래그 해제 */
+export function clearVendorDispatched(
+  prev: Record<string, unknown>
+): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...prev };
+  delete next.vendorDispatched;
+  delete next.vendorDispatchedAt;
+  delete next.vendorDispatchedBy;
   return next;
 }

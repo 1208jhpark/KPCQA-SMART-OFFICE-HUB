@@ -5,25 +5,36 @@ import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
+  PRODUCTION_BIND_TABS,
   PRODUCTION_DEPT_MASTER_TABS,
+  PRODUCTION_PRINT_TABS,
+  PRODUCTION_SIGN_TABS,
   resolveInterfaceStepTabs,
   type InterfaceMenuRow,
 } from '@/lib/interface-step-tabs';
+import {
+  productionLineBase,
+  productionLinePath,
+  type ProductionLineId,
+} from '@/lib/production-line';
 
-const MENU_PATH = '/production/custom/dept-master/order';
-
-const PAGE_HINT_BY_PATH: Record<string, React.ReactNode> = {
-  '/production/custom/dept-master/order':
-    '부서원의 발주 신청건을 검수, 접수하여 발주로 이관 관리합니다.',
-  '/production/custom/dept-master/history':
-    '연계 조직 신청을 공정상태·분류철로 조회합니다.',
-  '/production/custom/dept-master/inspection':
+const PAGE_HINT_BY_LEAF: Record<string, React.ReactNode> = {
+  apply: '외주 요청을 같은 양식으로 신청하여, 부서 발주 대장에 모읍니다.',
+  order: '부서원의 발주 신청건을 검수, 접수하여 발주로 이관 관리합니다.',
+  history: '연계 조직 신청을 공정상태·분류철로 조회합니다.',
+  inspection:
     '진행 중인 외주 발주 묶음의 상태를 추적하고, 물품 수령 및 검수 작업을 처리하는 관리 대장입니다.',
-  '/production/custom/dept-master/settlement':
+  settlement:
     '수령 및 검수 완료 건에 대한 명세서 대조 작업을 진행합니다. (입력된 대조 상태는 중앙 관리자와 실시간으로 공유됩니다.)',
-  '/production/custom/dept-master/archive':
-    '명세서 대조 및 중앙 관리자의 최종 마감이 완료된 과거 발주 이력을 보관합니다.',
+  archive: '명세서 대조 및 중앙 관리자의 최종 마감이 완료된 과거 발주 이력을 보관합니다.',
 };
+
+const TABS_BY_LINE = {
+  'dept-master': PRODUCTION_DEPT_MASTER_TABS,
+  sign: PRODUCTION_SIGN_TABS,
+  bind: PRODUCTION_BIND_TABS,
+  print: PRODUCTION_PRINT_TABS,
+} as const;
 
 type PermissionSummary = {
   masterName: string;
@@ -36,12 +47,19 @@ type PermissionSummary = {
 
 type ProductionDeptShellProps = {
   children: React.ReactNode;
+  line?: ProductionLineId;
   /** 미지정 시 pathname 기준 기본 안내문 사용 */
   pageHint?: React.ReactNode;
 };
 
-export default function ProductionDeptShell({ children, pageHint }: ProductionDeptShellProps) {
+export default function ProductionDeptShell({
+  children,
+  line = 'dept-master',
+  pageHint,
+}: ProductionDeptShellProps) {
   const pathname = usePathname();
+  const basePath = productionLineBase(line);
+  const menuPath = productionLinePath(line, 'order');
   const [currentUser, setCurrentUser] = useState<any>(null);
   const [permissionSummary, setPermissionSummary] = useState<PermissionSummary | null>(null);
   const [interfaces, setInterfaces] = useState<InterfaceMenuRow[]>([]);
@@ -55,12 +73,20 @@ export default function ProductionDeptShell({ children, pageHint }: ProductionDe
     return name;
   }, [currentUser]);
 
+  const leafHintKey = useMemo(() => {
+    const p = String(pathname || '');
+    if (p.includes('/apply')) return 'apply';
+    if (p.includes('/order')) return 'order';
+    if (p.includes('/history')) return 'history';
+    if (p.includes('/inspection')) return 'inspection';
+    if (p.includes('/settlement')) return 'settlement';
+    if (p.includes('/archive')) return 'archive';
+    return 'order';
+  }, [pathname]);
+
   useEffect(() => {
     const ts = Date.now();
-    // LV_1 권한 칩은 현재 탭(L4) path 기준 — 마스터 셸과 동일
-    const summaryPath = pathname.startsWith('/production/custom/dept-master/')
-      ? pathname
-      : MENU_PATH;
+    const summaryPath = pathname.startsWith(`${basePath}/`) ? pathname : menuPath;
     Promise.all([
       fetch(`/api/auth/me?t=${ts}`, { cache: 'no-store' })
         .then((res) => (res.ok ? res.json() : null))
@@ -80,18 +106,14 @@ export default function ProductionDeptShell({ children, pageHint }: ProductionDe
       setMenusReady(true);
       setUserReady(true);
     });
-  }, [pathname]);
+  }, [pathname, basePath, menuPath]);
 
   const tabs = useMemo(
     () =>
       menusReady
-        ? resolveInterfaceStepTabs(
-            PRODUCTION_DEPT_MASTER_TABS,
-            interfaces,
-            '/production/custom/dept-master'
-          )
+        ? resolveInterfaceStepTabs(TABS_BY_LINE[line], interfaces, basePath)
         : [],
-    [menusReady, interfaces]
+    [menusReady, interfaces, line, basePath]
   );
 
   const bannerTitle = useMemo(() => {
@@ -99,7 +121,7 @@ export default function ProductionDeptShell({ children, pageHint }: ProductionDe
     const current =
       interfaces.find((m) => m.path === pathname) ||
       interfaces.find((m) => pathname.startsWith(m.path)) ||
-      interfaces.find((m) => m.path === MENU_PATH);
+      interfaces.find((m) => m.path === menuPath);
     if (!current) return '부서 신청 대장';
     const parent = current.parent_id
       ? interfaces.find((m) => m.id === current.parent_id)
@@ -107,11 +129,10 @@ export default function ProductionDeptShell({ children, pageHint }: ProductionDe
     const fromParent = String(parent?.page_title || parent?.name || '').trim();
     if (fromParent) return fromParent;
     return String(current.page_title || current.name || '부서 신청 대장').trim();
-  }, [interfaces, pathname, menusReady]);
+  }, [interfaces, pathname, menusReady, menuPath]);
 
   const resolvedHint =
-    pageHint ??
-    PAGE_HINT_BY_PATH[pathname] ??
+    pageHint ?? PAGE_HINT_BY_LEAF[leafHintKey] ??
     '연계 조직(본인·하위) 임직원의 제작 신청을 검토하고 묶음 발주합니다. master에서는 부서 발주 건을 중앙 대조합니다.';
 
   return (
@@ -160,7 +181,7 @@ export default function ProductionDeptShell({ children, pageHint }: ProductionDe
         </div>
       </div>
 
-      <div className="flex items-center justify-between bg-white p-2 rounded-xl border border-slate-200 shadow-sm">
+      <div className="flex items-center bg-white p-2 rounded-xl border border-slate-200 shadow-sm">
         <div className="flex items-center gap-1.5 bg-slate-100/80 p-1 rounded-lg flex-wrap min-h-[40px]">
           {!menusReady ? (
             <div className="h-8 w-72 rounded-md bg-slate-200/80 animate-pulse" aria-hidden />
@@ -183,9 +204,6 @@ export default function ProductionDeptShell({ children, pageHint }: ProductionDe
             })
           )}
         </div>
-        <p className="text-[10px] text-slate-400 font-bold px-3 hidden sm:block">
-          ※ apply=개인 발주서 작성 · dept=부서 묶음 발주 · master=중앙 명세 대조
-        </p>
       </div>
 
       {children}

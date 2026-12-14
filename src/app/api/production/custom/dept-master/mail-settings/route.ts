@@ -13,15 +13,11 @@ import {
   DEFAULT_PROD_GROUPWARE_APPROVAL_URL,
   resolveProdGroupwareApprovalUrl,
 } from '@/lib/production-groupware-approval';
+import { productionDeptFamilyPaths } from '@/lib/production-line';
 
 export const dynamic = 'force-dynamic';
 
-const READ_PATHS = [
-  '/production/custom/dept-master/inspection',
-  '/production/custom/dept-master/order',
-  '/production/custom/dept-master/settlement',
-  '/production/custom/dept-master/archive',
-];
+const READ_PATHS = productionDeptFamilyPaths();
 
 type DeptMailRow = {
   unitId: string;

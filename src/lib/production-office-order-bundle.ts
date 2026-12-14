@@ -520,30 +520,6 @@ function rowsFromExcelFile(file: LoadedFile): unknown[][] {
   return rows;
 }
 
-function buildAggregateSheet(excelFiles: LoadedFile[]): XLSX.WorkSheet | null {
-  const dataRows: unknown[][] = [];
-  for (const file of excelFiles) {
-    const fromFile = rowsFromExcelFile(file);
-    if (fromFile.length > 0) {
-      dataRows.push(...fromFile);
-      continue;
-    }
-    for (const line of file.quoteLines) {
-      dataRows.push([
-        file.userName,
-        line.lineNo,
-        line.code,
-        line.productName,
-        line.unitPrice,
-        line.qty,
-        line.supplyPrice,
-      ]);
-    }
-  }
-  if (dataRows.length === 0) return null;
-  return XLSX.utils.aoa_to_sheet([AGG_COLUMNS.map((c) => c.label), ...dataRows]);
-}
-
 type ExcelWorkbook = import('exceljs').Workbook;
 type ExcelWorksheet = import('exceljs').Worksheet;
 
@@ -724,34 +700,7 @@ function paintOriginalSheet(dest: ExcelWorkbook, src: XLSX.WorkSheet, name: stri
   }
 }
 
-function addAggregateSheet(
-  dest: ExcelWorkbook,
-  agg: XLSX.WorkSheet,
-  name: string
-) {
-  const ws = dest.addWorksheet(name);
-  applySafePageSetup(ws);
-  const aoa = XLSX.utils.sheet_to_json<unknown[]>(agg, {
-    header: 1,
-    raw: true,
-    defval: '',
-  });
-  const moneyCols = new Set([5, 7]);
-  aoa.forEach((row, r) => {
-    (row || []).forEach((v, c) => {
-      const cell = ws.getCell(r + 1, c + 1);
-      cell.value = (v ?? '') as import('exceljs').CellValue;
-      if (r === 0) cell.font = { bold: true };
-      else if (moneyCols.has(c + 1) && typeof v === 'number') cell.numFmt = '#,##0';
-    });
-  });
-  const widths = [14, 8, 12, 42, 12, 8, 12];
-  widths.forEach((w, i) => {
-    ws.getColumn(i + 1).width = w;
-  });
-}
-
-/** 1번째 부서(발주서) · 2번째 인원별 취합 · 이후 신청자 원본 */
+/** 취합 발주서 1탭만 — 인원별 취합·이름별 원본 탭은 민감정보로 제외 */
 async function mergeExcels(
   files: LoadedFile[],
   deptName: string
@@ -767,33 +716,13 @@ async function mergeExcels(
     paintOriginalSheet(dest, orderWs, excelSheetName(deptTabName(deptName, '발주서'), used));
   }
 
-  const agg = buildAggregateSheet(files);
-  if (agg) addAggregateSheet(dest, agg, excelSheetName('인원별 취합', used));
-
-  for (const file of files) {
-    let wb: XLSX.WorkBook;
-    try {
-      wb = XLSX.read(file.bytes, {
-        type: 'array',
-        cellNF: true,
-        cellStyles: true,
-        cellDates: false,
-      });
-    } catch {
-      continue;
-    }
-    const ws = pickQuoteSheet(wb);
-    if (!ws) continue;
-    paintOriginalSheet(dest, ws, excelSheetName(file.userName, used));
-  }
-
   if (dest.worksheets.length === 0) {
-    throw new Error('취합할 엑셀 시트를 읽지 못했습니다.');
+    throw new Error('취합 발주서 시트를 만들지 못했습니다. 견적서 엑셀 형식을 확인해 주세요.');
   }
   const written = (await dest.xlsx.writeBuffer()) as ArrayBuffer | Uint8Array;
   return {
     buffer: toArrayBuffer(written),
-    aggregated: dest.worksheets.some((w) => w.name === '인원별 취합'),
+    aggregated: true,
   };
 }
 
@@ -804,7 +733,7 @@ export type OfficeOrderBundleResult = {
   warnings: string[];
 };
 
-/** 묶음 내 드림디포 첨부를 PDF 합본 / 엑셀(취합+이름탭)로 내려받음 */
+/** 묶음 내 드림디포 첨부 — PDF 합본 / 엑셀은 취합 발주서 1탭만 */
 export async function downloadOfficeOrderFileBundle(
   items: OfficeOrderFileSource[],
   baseName: string

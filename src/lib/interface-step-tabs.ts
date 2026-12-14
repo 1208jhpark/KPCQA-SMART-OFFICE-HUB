@@ -65,9 +65,11 @@ export function resolveInterfaceStepTabs(
       return {
         ...def,
         sortOrder: menu?.sort_order ?? 999,
-        label: menu
-          ? formatInterfaceMenuLabel(menu.icon, menu.name || def.fallbackName)
-          : formatInterfaceMenuLabel(def.fallbackIcon, def.fallbackName),
+        // Interface에 icon이 비어 있으면 def.fallbackIcon 사용 (예: 현판신청 → ✍️ 현판신청)
+        label: formatInterfaceMenuLabel(
+          menu?.icon || def.fallbackIcon,
+          (menu?.name || def.fallbackName) as string
+        ),
       };
     })
     .filter((t): t is ResolvedInterfaceStepTab => t != null)
@@ -129,6 +131,13 @@ export const PRODUCTION_MY_ORDERS_TABS: InterfaceStepTabDef[] = [
 
 export const PRODUCTION_DEPT_MASTER_TABS: InterfaceStepTabDef[] = [
   {
+    id: 'apply',
+    path: '/production/custom/dept-master/apply',
+    fallbackName: '신규 신청',
+    fallbackIcon: '✍️',
+    activeColor: 'text-blue-600',
+  },
+  {
     id: 'order',
     path: '/production/custom/dept-master/order',
     fallbackName: '부서 발주 대장',
@@ -159,6 +168,144 @@ export const PRODUCTION_DEPT_MASTER_TABS: InterfaceStepTabDef[] = [
   {
     id: 'archive',
     path: '/production/custom/dept-master/archive',
+    fallbackName: '정산완료 보관함',
+    fallbackIcon: '📁',
+    activeColor: 'text-slate-800',
+  },
+];
+
+/** 현판 라인 — dept-master와 동일 leaf 구조 */
+export const PRODUCTION_SIGN_TABS: InterfaceStepTabDef[] = [
+  {
+    id: 'apply',
+    path: '/production/custom/sign/apply',
+    fallbackName: '신규 신청',
+    fallbackIcon: '✍️',
+    activeColor: 'text-blue-600',
+  },
+  {
+    id: 'order',
+    path: '/production/custom/sign/order',
+    fallbackName: '부서 발주 대장',
+    fallbackIcon: '📦',
+    activeColor: 'text-indigo-600',
+  },
+  {
+    id: 'history',
+    path: '/production/custom/sign/history',
+    fallbackName: '부서 전체 이력',
+    fallbackIcon: '📂',
+    activeColor: 'text-sky-700',
+  },
+  {
+    id: 'inspection',
+    path: '/production/custom/sign/inspection',
+    fallbackName: '발주/수령검수',
+    fallbackIcon: '🧾',
+    activeColor: 'text-emerald-600',
+  },
+  {
+    id: 'settlement',
+    path: '/production/custom/sign/settlement',
+    fallbackName: '명세서 정산',
+    fallbackIcon: '💹',
+    activeColor: 'text-amber-700',
+  },
+  {
+    id: 'archive',
+    path: '/production/custom/sign/archive',
+    fallbackName: '정산완료 보관함',
+    fallbackIcon: '📁',
+    activeColor: 'text-slate-800',
+  },
+];
+
+/** 제본 라인 — dept-master와 동일 leaf 구조 */
+export const PRODUCTION_BIND_TABS: InterfaceStepTabDef[] = [
+  {
+    id: 'apply',
+    path: '/production/custom/bind/apply',
+    fallbackName: '신규 신청',
+    fallbackIcon: '✍️',
+    activeColor: 'text-blue-600',
+  },
+  {
+    id: 'order',
+    path: '/production/custom/bind/order',
+    fallbackName: '부서 발주 대장',
+    fallbackIcon: '📦',
+    activeColor: 'text-indigo-600',
+  },
+  {
+    id: 'history',
+    path: '/production/custom/bind/history',
+    fallbackName: '부서 전체 이력',
+    fallbackIcon: '📂',
+    activeColor: 'text-sky-700',
+  },
+  {
+    id: 'inspection',
+    path: '/production/custom/bind/inspection',
+    fallbackName: '발주/수령검수',
+    fallbackIcon: '🧾',
+    activeColor: 'text-emerald-600',
+  },
+  {
+    id: 'settlement',
+    path: '/production/custom/bind/settlement',
+    fallbackName: '명세서 정산',
+    fallbackIcon: '💹',
+    activeColor: 'text-amber-700',
+  },
+  {
+    id: 'archive',
+    path: '/production/custom/bind/archive',
+    fallbackName: '정산완료 보관함',
+    fallbackIcon: '📁',
+    activeColor: 'text-slate-800',
+  },
+];
+
+/** 기타 제작물 라인 — dept-master와 동일 leaf 구조 */
+export const PRODUCTION_PRINT_TABS: InterfaceStepTabDef[] = [
+  {
+    id: 'apply',
+    path: '/production/custom/print/apply',
+    fallbackName: '신규 신청',
+    fallbackIcon: '✍️',
+    activeColor: 'text-blue-600',
+  },
+  {
+    id: 'order',
+    path: '/production/custom/print/order',
+    fallbackName: '부서 발주 대장',
+    fallbackIcon: '📦',
+    activeColor: 'text-indigo-600',
+  },
+  {
+    id: 'history',
+    path: '/production/custom/print/history',
+    fallbackName: '부서 전체 이력',
+    fallbackIcon: '📂',
+    activeColor: 'text-sky-700',
+  },
+  {
+    id: 'inspection',
+    path: '/production/custom/print/inspection',
+    fallbackName: '발주/수령검수',
+    fallbackIcon: '🧾',
+    activeColor: 'text-emerald-600',
+  },
+  {
+    id: 'settlement',
+    path: '/production/custom/print/settlement',
+    fallbackName: '명세서 정산',
+    fallbackIcon: '💹',
+    activeColor: 'text-amber-700',
+  },
+  {
+    id: 'archive',
+    path: '/production/custom/print/archive',
     fallbackName: '정산완료 보관함',
     fallbackIcon: '📁',
     activeColor: 'text-slate-800',

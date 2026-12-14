@@ -558,6 +558,44 @@ function isSummarySheetName(name: string): boolean {
   return n === '합계' || n === '총계' || n === 'summary' || n === 'total' || n.includes('합계표');
 }
 
+/**
+ * 부서 보드용: 명세표 시트명 중 힌트(부서명)와 맞는 탭만 고름.
+ * 합계 탭 제외. 최고점 시트만 사용(동점만 복수). 매칭 실패 시 빈 배열.
+ */
+export function pickOfficeStatementSheetNames(
+  sheetNames: string[],
+  deptHints: string[] | null | undefined
+): { sheets: string[]; logs: string[] } {
+  const logs: string[] = [];
+  const all = (sheetNames || []).filter((n) => n && !isSummarySheetName(n));
+  const hints = (deptHints || []).map((h) => String(h || '').trim()).filter(Boolean);
+
+  if (hints.length === 0) {
+    return { sheets: all, logs };
+  }
+
+  const scored = all
+    .map((name) => ({ name, score: deptSheetScore(name, hints) }))
+    // 약한 토큰 매칭(200대)은 타부서 탭을 끌어올 수 있어 제외
+    .filter((s) => s.score >= 800)
+    .sort((a, b) => b.score - a.score);
+
+  if (scored.length === 0) {
+    logs.push(
+      `⚠️ 부서 탭 미매칭: 힌트[${hints.join(', ')}] ↔ 시트[${all.join(', ') || '(없음)'}]`
+    );
+    return { sheets: [], logs };
+  }
+
+  const top = scored[0].score;
+  // 최고점만 (동점 허용) — 0.6 완화 기준은 타부서까지 포함되어 확인불가 건이 부풀어 오름
+  const picked = scored.filter((s) => s.score === top).map((s) => s.name);
+  logs.push(
+    `📎 부서 보드 범위: 시트 [${picked.join(', ')}] (점수 ${top}, 힌트: ${hints.join(', ')})`
+  );
+  return { sheets: picked, logs };
+}
+
 /** 견적서 붙여넣기 텍스트 → 라인아이템 (발행일~결제금액 구간, 제목행 다음 제품 리스트) */
 export function parseOfficeSuppliesQuoteText(raw: string): OfficeQuoteLine[] {
   let text = String(raw || '')
@@ -657,21 +695,26 @@ function parseOneOfficeQuoteLine(line: string): OfficeQuoteLine | null {
   };
 }
 
-/** 워크북 전 시트(합계 제외)에서 부서별 명세 행 추출 */
+/** 워크북 시트(합계 제외)에서 부서별 명세 행 추출. deptSheetHints 있으면 해당 부서 탭만 */
 export function extractOfficeSuppliesWorkbookRows(
   workbook: OfficeSheetWorkbook,
   sheetToJson: (sheet: unknown) => unknown[][],
-  columnHeaders?: StatementColumnHeaderKeywords
+  columnHeaders?: StatementColumnHeaderKeywords,
+  deptSheetHints?: string[] | null
 ): ParsedStatementRow[] {
   const headers = columnHeaders?.plateItem?.length
     ? columnHeaders
     : OFFICE_HEADER_FALLBACK;
 
+  const { sheets: targetSheets } = pickOfficeStatementSheetNames(
+    workbook.SheetNames || [],
+    deptSheetHints
+  );
+
   const results: ParsedStatementRow[] = [];
   let rawIndex = 0;
 
-  for (const sheetName of workbook.SheetNames || []) {
-    if (isSummarySheetName(sheetName)) continue;
+  for (const sheetName of targetSheets) {
     const sheet = workbook.Sheets?.[sheetName];
     if (!sheet) continue;
 
@@ -1152,6 +1195,26 @@ export function runOfficeSuppliesStatementMatch(
     );
   }
 
+  // 명세 행에 배정된 신청 수량 합 ≠ 명세 수량이면 해당 줄은 불일치 (부분만 걸린 채 O 방지)
+  for (const row of statementRows) {
+    if (row.qty <= 0) continue;
+    const dbIds = matchedDbIdsByRow[row.rawIndex] || [];
+    if (dbIds.length === 0) continue;
+    const assignedQty = dbIds.reduce((sum, id) => {
+      const m = itemMatches.find((x) => x.id === id);
+      return sum + (Number(m?.quantity) || 0);
+    }, 0);
+    if (assignedQty === row.qty) continue;
+    for (const id of dbIds) {
+      const m = itemMatches.find((x) => x.id === id);
+      if (!m || m.adminOverride) continue;
+      if (m.matchStatus !== 'match' && m.matchStatus !== 'manual') continue;
+      m.matchStatus = 'mismatch';
+      m.materialMatch = false;
+      m.resultNote = `수량 불일치 (신청합 ${assignedQty} / 명세 ${row.qty})`;
+    }
+  }
+
   const groupSummaries: GroupMatchSummary[] = statementRows.map((row) => {
     const dbIds = matchedDbIdsByRow[row.rawIndex] || [];
     const matchedQty = dbIds.reduce((sum, id) => {
@@ -1169,7 +1232,8 @@ export function runOfficeSuppliesStatementMatch(
       docSupplyPrice: row.supplyPrice,
       matchedDbCount: dbIds.length,
       matchedDbQty: matchedQty,
-      isQtyMatched: matchedQty === row.qty || (dbIds.length > 0 && matchedQty > 0),
+      // 부분 배정만으로 수량 일치 처리하지 않음
+      isQtyMatched: row.qty > 0 ? matchedQty === row.qty : matchedQty > 0,
       isAllItemMatched: dbIds.length > 0,
       dbItemIds: dbIds,
     };
@@ -1234,17 +1298,28 @@ export function analyzeOfficeSuppliesExcelWorkbook(
   sheetToJson: (sheet: unknown) => unknown[][],
   dbItems: OfficeDbItemSource[],
   rules?: ProductionStatementRules,
-  manualOverrides?: Record<string, { rowIndex: number; unitPrice?: number }>
+  manualOverrides?: Record<string, { rowIndex: number; unitPrice?: number }>,
+  /** 부서 보드: 자기 부서 탭만 (합계·타부서 탭 제외) */
+  deptSheetHints?: string[] | null
 ): OfficeMatchRunResult {
   const headers =
     rules?.columnHeaders ||
     getDefaultRulesForCategory('OFFICE_SUPPLIES').columnHeaders;
+  const sheetPick = pickOfficeStatementSheetNames(
+    workbook.SheetNames || [],
+    deptSheetHints
+  );
   const statementRows = extractOfficeSuppliesWorkbookRows(
     workbook,
     sheetToJson,
-    headers
+    headers,
+    deptSheetHints
   );
   if (statementRows.length === 0) {
+    const scopeHint =
+      deptSheetHints && deptSheetHints.length > 0
+        ? ` 우리 부서 탭(${deptSheetHints.join(', ')})을 찾지 못했거나 품목이 없습니다.`
+        : '';
     return {
       itemMatches: [],
       groupSummaries: [],
@@ -1254,15 +1329,22 @@ export function analyzeOfficeSuppliesExcelWorkbook(
       totalDbCount: dbItems.length,
       allMatched: false,
       unmatchedRows: [],
-      logs: ['❌ 거래명세서 시트에서 품목 행을 찾지 못했습니다. (합계 탭 제외·품명/수량/금액)'],
+      logs: [
+        ...sheetPick.logs,
+        `❌ 거래명세서 시트에서 품목 행을 찾지 못했습니다. (합계 탭 제외·품명/수량/금액)${scopeHint}`,
+      ],
     };
   }
-  return runOfficeSuppliesStatementMatch(
+  const matched = runOfficeSuppliesStatementMatch(
     dbItems,
     statementRows,
     manualOverrides || {},
     rules?.plateItemKeywords
   );
+  return {
+    ...matched,
+    logs: [...sheetPick.logs, ...matched.logs],
+  };
 }
 
 /** 테스트/유틸: 단일 시트 2D → ParsedStatementRow (부서명 지정) */

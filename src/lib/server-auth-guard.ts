@@ -86,6 +86,10 @@ export function authorizeMarketingClientsRead(options?: {
     ? [
         PRODUCTION_CLIENT_ADDRESS,
         '/production/custom/my-orders/request',
+        '/production/custom/dept-master/apply',
+        '/production/custom/sign/apply',
+        '/production/custom/bind/apply',
+        '/production/custom/print/apply',
         MARKETING_MENU.register,
       ]
     : [PRODUCTION_CLIENT_ADDRESS];

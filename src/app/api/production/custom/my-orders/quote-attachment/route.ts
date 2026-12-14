@@ -5,7 +5,6 @@ import { Prisma } from '@prisma/client';
 import prisma from '@/lib/prisma';
 import * as XLSX from 'xlsx';
 import {
-  authorizeApi,
   authorizeAnyMenuPaths,
   authErrorToResponse,
 } from '@/lib/server-auth-guard';
@@ -21,8 +20,17 @@ export const dynamic = 'force-dynamic';
 const APPLICANT_PATHS = [
   '/production/custom/my-orders/request',
   '/production/custom/my-orders/history',
+  '/production/custom/dept-master/apply',
+  '/production/custom/sign/apply',
+  '/production/custom/bind/apply',
+  '/production/custom/print/apply',
 ];
-const DEPT_ORDER_PATH = '/production/custom/dept-master/order';
+const DEPT_ORDER_PATHS = [
+  '/production/custom/dept-master/order',
+  '/production/custom/sign/order',
+  '/production/custom/bind/order',
+  '/production/custom/print/order',
+];
 const UPLOAD_DIR = path.join(process.cwd(), 'public', 'uploads', 'production-office-quote');
 const MAX_BYTES = 20 * 1024 * 1024;
 
@@ -77,7 +85,7 @@ export async function POST(req: Request) {
       /* 신청자 메뉴가 없으면 부서 원문검수로 */
     }
     if (!allowed) {
-      const deptAuth = await authorizeApi(DEPT_ORDER_PATH);
+      const deptAuth = await authorizeAnyMenuPaths(DEPT_ORDER_PATHS);
       const myUnit = deptAuth.user.unit;
       const allUnits = (deptAuth.unitsList || []).map((u: any) => ({
         id: String(u.id || ''),

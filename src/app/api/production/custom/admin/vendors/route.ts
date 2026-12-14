@@ -4,6 +4,7 @@ import {
   authorizeAnyMenuPaths,
   authErrorToResponse,
 } from '@/lib/server-auth-guard';
+import { productionDeptFamilyPaths } from '@/lib/production-line';
 import {
   isSeedVendor,
   SEED_VENDOR_DEFAULTS,
@@ -14,10 +15,7 @@ export const dynamic = 'force-dynamic';
 const READ_PATHS = [
   '/production/custom/my-orders/request',
   '/production/custom/my-orders/history',
-  '/production/custom/dept-master/order',
-  '/production/custom/dept-master/inspection',
-  '/production/custom/dept-master/settlement',
-  '/production/custom/dept-master/archive',
+  ...productionDeptFamilyPaths(),
   '/production/custom/admin/dashboard',
   '/production/custom/admin/archive',
 ];
@@ -71,15 +69,9 @@ export async function POST(req: Request) {
   try {
     const body = await req.json();
 
-    // 시드 누락분 복구: 없으면 추가, 비활성만 재활성 (명칭·연락처·품목·우선연결 보존) — LV_1만
+    // 시드 누락분 복구: 없으면 추가, 비활성만 재활성 (명칭·연락처·품목·우선연결 보존) — Edit
     if (body?.action === 'restore-seeds') {
-      const auth = await authorizeAnyMenuPaths(READ_PATHS);
-      if (auth.permission.myRole !== 'LV_1') {
-        return NextResponse.json(
-          { message: '시드 항목 복구는 LV_1만 가능합니다.' },
-          { status: 403 }
-        );
-      }
+      await authorizeAnyMenuPaths(READ_PATHS, { requireEditor: true });
 
       let created = 0;
       let reactivated = 0;

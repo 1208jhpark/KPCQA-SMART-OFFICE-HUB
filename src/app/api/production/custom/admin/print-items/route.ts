@@ -4,6 +4,7 @@ import {
   authorizeAnyMenuPaths,
   authErrorToResponse,
 } from '@/lib/server-auth-guard';
+import { productionDeptFamilyPaths } from '@/lib/production-line';
 import {
   isSeedPrintItemId,
   SEED_PRINT_ITEM_DEFAULTS,
@@ -14,10 +15,7 @@ export const dynamic = 'force-dynamic';
 const READ_PATHS = [
   '/production/custom/my-orders/request',
   '/production/custom/my-orders/history',
-  '/production/custom/dept-master/order',
-  '/production/custom/dept-master/inspection',
-  '/production/custom/dept-master/settlement',
-  '/production/custom/dept-master/archive',
+  ...productionDeptFamilyPaths(),
   '/production/custom/admin/dashboard',
   '/production/custom/admin/archive',
 ];

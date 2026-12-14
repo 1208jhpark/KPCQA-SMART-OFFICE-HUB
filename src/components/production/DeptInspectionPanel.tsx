@@ -2,12 +2,12 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useSearchParams } from 'next/navigation';
+import { usePathname, useSearchParams } from 'next/navigation';
 import * as XLSX from 'xlsx';
 import { getKSTDateString, getKSTNowYearMonth, getKSTYearMonthParts } from '@/utils/dateUtils';
 import LoadingState from '@/components/common/LoadingState';
 import WindowedPagination from '@/components/common/WindowedPagination';
-import { isSystemLv1User } from '@/lib/permission-utils';
+import { isSystemLv1User, resolveInterfaceEditState } from '@/lib/permission-utils';
 import { isSeedVendor } from '@/lib/production-seed-vendors';
 import ProductionRequestDetailModal from '@/components/production/ProductionRequestDetailModal';
 import DeptAssigneeLine, { useDeptAssignees } from '@/components/common/DeptAssigneeLine';
@@ -53,8 +53,12 @@ import {
   DEFAULT_PROD_GROUPWARE_APPROVAL_URL,
   resolveProdGroupwareApprovalUrl,
 } from '@/lib/production-groupware-approval';
+import {
+  productionLineLockedCategory,
+  productionLinePath,
+  resolveProductionLine,
+} from '@/lib/production-line';
 
-const MENU_PATH = '/production/custom/dept-master/inspection';
 const BATCH_PAGE_SIZE = 10;
 const DISABLED_ACTION_BTN =
   'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed opacity-70 shadow-none';
@@ -63,14 +67,14 @@ const HISTORY_CATEGORIES = [
   { id: 'SIGN', label: '현판/명판/상패', icon: '📛' },
   { id: 'JEBON', label: '제본', icon: '📚' },
   { id: 'PRINT', label: '기타 제작물', icon: '📜' },
-  { id: 'OFFICE_SUPPLIES', label: '사무문구류', icon: '📎' },
+  { id: 'OFFICE_SUPPLIES', label: '사무용품', icon: '📎' },
 ];
 
 const CATEGORY_LABEL: Record<string, string> = {
   SIGN: '현판/명판/상패',
   JEBON: '제본',
   PRINT: '기타 제작물',
-  OFFICE_SUPPLIES: '사무문구류',
+  OFFICE_SUPPLIES: '사무용품',
 };
 
 type BatchItem = {
@@ -198,7 +202,7 @@ function getBatchLabelKind(
   return 'other';
 }
 
-/** 발주 엑셀 파일명(확장자 제외) · 묶음 번호 UI 표시 — 분류별 접두어 */
+/** 발주 엑셀 파일명(확장자 제외) — 분류별 접두어 */
 function formatBatchExcelBaseName(
   batchId: string,
   opts?: { sign?: boolean; jebon?: boolean; print?: boolean; office?: boolean }
@@ -207,7 +211,20 @@ function formatBatchExcelBaseName(
   if (opts?.sign) return `현판_발주서_${no}`;
   if (opts?.jebon) return `제본_발주서_${no}`;
   if (opts?.print) return `기타제작_발주서_${no}`;
-  if (opts?.office) return `사무문구류_${no}`;
+  if (opts?.office) return `사무용품_${no}`;
+  return `제작물_${no}`;
+}
+
+/** 발주번호 칼럼 UI — 「발주서」문구 없이 표시 */
+function formatBatchListLabel(
+  batchId: string,
+  opts?: { sign?: boolean; jebon?: boolean; print?: boolean; office?: boolean }
+) {
+  const no = formatBatchNo(batchId);
+  if (opts?.sign) return `현판_${no}`;
+  if (opts?.jebon) return `제본_${no}`;
+  if (opts?.print) return `기타제작_${no}`;
+  if (opts?.office) return `사무용품_${no}`;
   return `제작물_${no}`;
 }
 
@@ -240,6 +257,19 @@ function formatBatchShippingForMail(batch: OrderBatch): string {
 }
 
 export default function DeptInspectionPanel() {
+  const pathname = usePathname();
+  const productionLine = resolveProductionLine(pathname);
+  const lockedCategory = productionLineLockedCategory(pathname);
+  const MENU_PATH = productionLinePath(productionLine, 'inspection');
+  const SETTLEMENT_PATH = productionLinePath(productionLine, 'settlement');
+  const visibleCategories = useMemo(
+    () =>
+      lockedCategory
+        ? HISTORY_CATEGORIES.filter((c) => c.id === lockedCategory)
+        : HISTORY_CATEGORIES,
+    [lockedCategory]
+  );
+
   const [batches, setBatches] = useState<OrderBatch[]>([]);
   const [loading, setLoading] = useState(true);
   const [currentUser, setCurrentUser] = useState<any>(null);
@@ -282,6 +312,7 @@ export default function DeptInspectionPanel() {
   const [searchTitleQuery, setSearchTitleQuery] = useState('');
   const searchParams = useSearchParams();
   const [activeCategory, setActiveCategory] = useState(() => {
+    if (lockedCategory) return lockedCategory;
     const cat = String(searchParams?.get('category') || '').trim().toUpperCase();
     if (HISTORY_CATEGORIES.some((c) => c.id === cat)) return cat;
     return 'SIGN';
@@ -294,9 +325,14 @@ export default function DeptInspectionPanel() {
   const [guideOpen, setGuideOpen] = useState(false);
   const guideRef = useRef<HTMLDivElement | null>(null);
   const [fileBundleBusyId, setFileBundleBusyId] = useState<string | null>(null);
+  /** 그룹웨어 메일 바로가기: 본문 복사 + 발주파일 다운로드 */
+  const [mailOpenBusy, setMailOpenBusy] = useState(false);
 
-  /** 원문검수 공정 액션: 메뉴 Access면 처리 가능 (Edit 미사용) */
-  const canAct = true;
+  /** 원문검수 공정 액션: Interface Edit 있을 때만 (없으면 버튼 회색) */
+  const canAct = useMemo(() => {
+    if (!currentUser || !interfaceConfig) return false;
+    return resolveInterfaceEditState(currentUser, interfaceConfig).isEditor;
+  }, [currentUser, interfaceConfig]);
   const { editorNames } = useDeptAssignees(MENU_PATH);
   const canDeleteLv1 = useMemo(() => isSystemLv1User(currentUser), [currentUser]);
 
@@ -341,7 +377,7 @@ export default function DeptInspectionPanel() {
     }
   }, []);
 
-  const fetchData = useCallback(async () => {
+  const fetchData = useCallback(async (): Promise<OrderBatch[]> => {
     setLoading(true);
     try {
       const ts = Date.now();
@@ -362,19 +398,25 @@ export default function DeptInspectionPanel() {
 
       if (batchRes.ok) {
         const data = await batchRes.json();
-        setBatches(Array.isArray(data.batches) ? data.batches : []);
-      } else {
-        const err = await batchRes.json().catch(() => ({}));
-        alert(err.error || err.message || '발주 묶음을 불러오지 못했습니다.');
-        setBatches([]);
+        const rows = Array.isArray(data.batches) ? (data.batches as OrderBatch[]) : [];
+        const next = lockedCategory
+          ? rows.filter((b) => (b.items || []).some((i) => i.category === lockedCategory))
+          : rows;
+        setBatches(next);
+        return next;
       }
+      const err = await batchRes.json().catch(() => ({}));
+      alert(err.error || err.message || '발주 묶음을 불러오지 못했습니다.');
+      setBatches([]);
+      return [];
     } catch {
       alert('서버와 통신할 수 없습니다.');
       setBatches([]);
+      return [];
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [MENU_PATH, lockedCategory]);
 
   useEffect(() => {
     fetchData();
@@ -384,11 +426,15 @@ export default function DeptInspectionPanel() {
 
   /** 발주 화면에서 ?category= 로 넘어오면 해당 분류 칩을 연다 */
   useEffect(() => {
+    if (lockedCategory) {
+      setActiveCategory(lockedCategory);
+      return;
+    }
     const cat = String(searchParams?.get('category') || '').trim().toUpperCase();
     if (HISTORY_CATEGORIES.some((c) => c.id === cat) && cat !== activeCategory) {
       setActiveCategory(cat);
     }
-  }, [searchParams]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [searchParams, lockedCategory]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const availableYears = useMemo(() => {
     const years = batches
@@ -555,8 +601,8 @@ export default function DeptInspectionPanel() {
       if (result.excelCount > 0) {
         bits.push(
           result.aggregated
-            ? `엑셀 ${result.excelCount}건 → 부서 발주서 + 인원별 취합 + 이름별 탭`
-            : `엑셀 ${result.excelCount}건 → 이름별 탭 (품명/수량 제목행을 찾지 못해 취합 탭은 생략)`
+            ? `엑셀 ${result.excelCount}건 → 취합 발주서 1탭`
+            : `엑셀 ${result.excelCount}건 → 취합 실패(견적서 형식 확인)`
         );
       }
       const warn = result.warnings.length ? `\n${result.warnings.join('\n')}` : '';
@@ -568,15 +614,23 @@ export default function DeptInspectionPanel() {
     }
   };
 
-  const handleBatchExcel = async (batch: OrderBatch) => {
+  const handleBatchExcel = async (
+    batch: OrderBatch,
+    opts?: { silent?: boolean }
+  ): Promise<boolean> => {
     const exportItems = sortBatchItemsByAppliedAsc(
       activeCategory === 'ALL'
         ? batch.items
         : batch.items.filter((i) => i.category === activeCategory)
     );
 
+    const fail = (msg: string) => {
+      if (!opts?.silent) alert(msg);
+      return false;
+    };
+
     if (exportItems.length === 0) {
-      return alert('다운로드할 데이터가 없습니다.');
+      return fail('다운로드할 데이터가 없습니다.');
     }
 
     const allSign = exportItems.every((i) => i.category === 'SIGN');
@@ -593,7 +647,7 @@ export default function DeptInspectionPanel() {
           batchId: batch.id,
         }));
       if (signItems.length === 0) {
-        return alert('다운로드할 현판(SIGN) 데이터가 없습니다.');
+        return fail('다운로드할 현판(SIGN) 데이터가 없습니다.');
       }
       try {
         const buffer = await writeSignOrderExcelBuffer(signItems);
@@ -606,11 +660,11 @@ export default function DeptInspectionPanel() {
         a.download = downloadName('sign');
         a.click();
         URL.revokeObjectURL(url);
+        return true;
       } catch (err) {
         console.error(err);
-        alert('현판 발주서 다운로드에 실패했습니다.');
+        return fail('현판 발주서 다운로드에 실패했습니다.');
       }
-      return;
     }
 
     if (allJebon || activeCategory === 'JEBON') {
@@ -618,7 +672,7 @@ export default function DeptInspectionPanel() {
         .filter((r) => r.category === 'JEBON')
         .map((r) => ({ ...r, batchId: batch.id }));
       if (jebonItems.length === 0) {
-        return alert('다운로드할 제본(JEBON) 데이터가 없습니다.');
+        return fail('다운로드할 제본(JEBON) 데이터가 없습니다.');
       }
       try {
         const buffer = await writeJebonOrderExcelBuffer(jebonItems);
@@ -631,11 +685,11 @@ export default function DeptInspectionPanel() {
         a.download = downloadName('jebon');
         a.click();
         URL.revokeObjectURL(url);
+        return true;
       } catch (err) {
         console.error(err);
-        alert('제본 발주서 다운로드에 실패했습니다.');
+        return fail('제본 발주서 다운로드에 실패했습니다.');
       }
-      return;
     }
 
     const allPrint = exportItems.every((i) => i.category === 'PRINT');
@@ -644,7 +698,7 @@ export default function DeptInspectionPanel() {
         .filter((r) => r.category === 'PRINT')
         .map((r) => ({ ...r, batchId: batch.id }));
       if (printItems.length === 0) {
-        return alert('다운로드할 기타 제작물(PRINT) 데이터가 없습니다.');
+        return fail('다운로드할 기타 제작물(PRINT) 데이터가 없습니다.');
       }
       try {
         const buffer = await writePrintOrderExcelBuffer(printItems);
@@ -657,11 +711,11 @@ export default function DeptInspectionPanel() {
         a.download = downloadName('print');
         a.click();
         URL.revokeObjectURL(url);
+        return true;
       } catch (err) {
         console.error(err);
-        alert('기타 제작물 발주서 다운로드에 실패했습니다.');
+        return fail('기타 제작물 발주서 다운로드에 실패했습니다.');
       }
-      return;
     }
 
     const allOffice = exportItems.every((i) => i.category === 'OFFICE_SUPPLIES');
@@ -670,13 +724,13 @@ export default function DeptInspectionPanel() {
         exportItems.map((r) => ({ ...r, batchId: batch.id }))
       );
       if (officeRows.length === 0) {
-        return alert('다운로드할 사무문구류 데이터가 없습니다.');
+        return fail('다운로드할 사무문구류 데이터가 없습니다.');
       }
       const ws = XLSX.utils.json_to_sheet(officeRows);
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, ws, '사무문구발주');
       XLSX.writeFile(wb, downloadName('office'));
-      return;
+      return true;
     }
 
     const rows = exportItems.map((r, idx) => ({
@@ -701,15 +755,22 @@ export default function DeptInspectionPanel() {
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, '제작발주');
     XLSX.writeFile(wb, downloadName(labelKind));
+    return true;
   };
 
   const handleCancelBatch = async (batch: OrderBatch) => {
     if (batch.status === PRODUCTION_STATUS.VERIFIED) {
-      return alert('수령완료된 묶음은 발주대기로 되돌릴 수 없습니다. (보관함 이동 대상)');
+      return alert('수령완료된 묶음은 신청대기판으로 되돌릴 수 없습니다. (보관함 이동 대상)');
+    }
+    const { allDispatched } = getBatchDispatchState(batch);
+    if (allDispatched) {
+      return alert(
+        '발주메일 송부완료(발주확정) 상태에서는 신청대기판으로 되돌릴 수 없습니다.\n날짜 옆 케밥으로 송부완료를 먼저 취소해 주세요.'
+      );
     }
     if (
       !confirm(
-        `[${formatBatchNo(batch.id)}] 묶음을 해제하고 소속 건을 발주대기열로 되돌릴까요?`
+        `[${formatBatchNo(batch.id)}] 묶음을 해제하고 소속 건을 신청대기판으로 되돌릴까요?`
       )
     ) {
       return;
@@ -722,10 +783,10 @@ export default function DeptInspectionPanel() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        alert(data.message || '발주대기 복귀에 실패했습니다.');
+        alert(data.message || '신청대기판 복구에 실패했습니다.');
         return;
       }
-      alert(data.message || '발주대기열로 되돌렸습니다.');
+      alert(data.message || '신청대기판으로 되돌렸습니다.');
       await fetchData();
     } catch {
       alert('서버와 통신할 수 없습니다.');
@@ -737,45 +798,151 @@ export default function DeptInspectionPanel() {
     setDispatchDateInput(getKSTDateString());
   };
 
-  const handleConfirmDispatch = async () => {
-    if (!dispatchModalBatch) return;
-    const dateVal = dispatchDateInput.trim();
+  const confirmDispatchBatch = async (
+    batchId: string,
+    dispatchedDate: string,
+    opts?: { silent?: boolean }
+  ): Promise<boolean> => {
+    const dateVal = String(dispatchedDate || '').trim();
     if (!dateVal) {
-      return alert('발주완료일을 선택해주세요.');
+      if (!opts?.silent) alert('발주완료일을 선택해주세요.');
+      return false;
     }
-    setDispatchSubmitting(true);
     try {
       const res = await fetch('/api/production/custom/dept-master/inspection', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'confirm-dispatch',
-          batchId: dispatchModalBatch.id,
+          batchId,
           dispatchedDate: dateVal,
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        alert(data.message || '발주완료 처리에 실패했습니다.');
-        return;
+        if (!opts?.silent) alert(data.message || '발주메일 송부완료 처리에 실패했습니다.');
+        return false;
       }
-      alert(data.message || '발주완료 처리되었습니다.');
-      setDispatchModalBatch(null);
-      await fetchData();
+      if (!opts?.silent) alert(data.message || '발주메일 송부완료 처리되었습니다.');
+      return true;
     } catch {
-      alert('서버와 통신할 수 없습니다.');
+      if (!opts?.silent) alert('서버와 통신할 수 없습니다.');
+      return false;
+    }
+  };
+
+  const handleConfirmDispatch = async () => {
+    if (!dispatchModalBatch) return;
+    setDispatchSubmitting(true);
+    try {
+      const ok = await confirmDispatchBatch(
+        dispatchModalBatch.id,
+        dispatchDateInput.trim()
+      );
+      if (ok) {
+        setDispatchModalBatch(null);
+        await fetchData();
+      }
     } finally {
       setDispatchSubmitting(false);
     }
   };
 
-  const handleConfirmReceive = async (item: BatchItem) => {
+  const handleCancelDispatch = async (batch: OrderBatch) => {
+    if (!canAct) return;
+    if (!confirm('발주메일 송부완료를 취소하시겠습니까?\n송부완료 버튼이 다시 활성화됩니다.')) {
+      return;
+    }
+    try {
+      const res = await fetch('/api/production/custom/dept-master/inspection', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'cancel-dispatch',
+          batchId: batch.id,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(data.message || '송부완료 취소에 실패했습니다.');
+        return;
+      }
+      await fetchData();
+    } catch {
+      alert('서버와 통신할 수 없습니다.');
+    }
+  };
+
+  const handleArchiveBatch = async (
+    batch: OrderBatch,
+    opts?: { skipConfirm?: boolean }
+  ) => {
+    if (batch.status !== PRODUCTION_STATUS.VERIFIED) {
+      return alert('수령완료된 묶음만 명세대조로 넘길 수 있습니다.');
+    }
+    if (
+      !opts?.skipConfirm &&
+      !confirm(
+        `[${formatBatchNo(batch.id)}] 명세대조로 넘길까요?\n완료 후 명세대조 화면으로 이동합니다.`
+      )
+    ) {
+      return;
+    }
+    try {
+      const res = await fetch('/api/production/custom/dept-master/inspection', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'archive-batch', batchId: batch.id }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(data.message || '명세대조 이동에 실패했습니다.');
+        return;
+      }
+      const cat =
+        activeCategory !== 'ALL'
+          ? activeCategory
+          : String(batch.items?.[0]?.category || '').trim() || 'SIGN';
+      window.location.assign(
+        `${SETTLEMENT_PATH}?category=${encodeURIComponent(cat)}`
+      );
+    } catch {
+      alert('서버와 통신할 수 없습니다.');
+    }
+  };
+
+  /** 수령 전부 묶음이 VERIFIED면 확인 후 명세대조 이관 */
+  const offerSettlementAfterReceive = async (
+    batchId: string,
+    rows: OrderBatch[]
+  ) => {
+    if (!canAct || !batchId) return;
+    const batch = rows.find((b) => b.id === batchId);
+    if (!batch || batch.status !== PRODUCTION_STATUS.VERIFIED) return;
+    if (
+      !confirm(
+        '물건수령이 완료되었습니다.\n명세대조로 이관합니다.'
+      )
+    ) {
+      return;
+    }
+    await handleArchiveBatch(batch, { skipConfirm: true });
+  };
+
+  const findBatchIdForItem = (itemId: string, fallback?: OrderBatch | null) => {
+    if (fallback?.items?.some((i) => i.id === itemId)) return fallback.id;
+    const hit = batches.find((b) => (b.items || []).some((i) => i.id === itemId));
+    return hit?.id || '';
+  };
+
+  const handleConfirmReceive = async (item: BatchItem, batchHint?: OrderBatch) => {
     if (officeEditRequestId) return alert('강제수정모드를 종료한 뒤 수령확정해 주세요.');
     if (
       !confirm(`[${item.postNumber}] 수령확정 처리할까요?`)
     ) {
       return;
     }
+    const batchId = findBatchIdForItem(item.id, batchHint);
     try {
       const res = await fetch('/api/production/custom/dept-master/inspection', {
         method: 'POST',
@@ -787,8 +954,8 @@ export default function DeptInspectionPanel() {
         alert(data.message || '수령확정 처리에 실패했습니다.');
         return;
       }
-      alert(data.message || '수령확정 처리되었습니다.');
-      await fetchData();
+      const rows = await fetchData();
+      await offerSettlementAfterReceive(batchId, rows);
     } catch {
       alert('서버와 통신할 수 없습니다.');
     }
@@ -845,8 +1012,8 @@ export default function DeptInspectionPanel() {
         }
         ok += 1;
       }
-      alert(`${ok}건 총 물품 수령 확정 처리되었습니다.`);
-      await fetchData();
+      const rows = await fetchData();
+      await offerSettlementAfterReceive(batch.id, rows);
     } catch {
       alert('서버와 통신할 수 없습니다.');
       await fetchData();
@@ -885,8 +1052,8 @@ export default function DeptInspectionPanel() {
         }
         ok += 1;
       }
-      alert(`${ok}건 전체 수령확정 처리되었습니다.`);
-      await fetchData();
+      const rows = await fetchData();
+      await offerSettlementAfterReceive(batch.id, rows);
     } catch {
       alert('서버와 통신할 수 없습니다.');
       await fetchData();
@@ -897,9 +1064,11 @@ export default function DeptInspectionPanel() {
   const handleConfirmReceiveLine = async (
     item: BatchItem,
     line: OfficeQuoteLine,
-    received: boolean
+    received: boolean,
+    batchHint?: OrderBatch
   ) => {
     if (officeEditRequestId) return alert('강제수정모드를 종료한 뒤 수령 체크해 주세요.');
+    const batchId = findBatchIdForItem(item.id, batchHint);
     try {
       const res = await fetch('/api/production/custom/dept-master/inspection', {
         method: 'POST',
@@ -916,7 +1085,8 @@ export default function DeptInspectionPanel() {
         alert(data.message || '줄 수령 처리에 실패했습니다.');
         return;
       }
-      await fetchData();
+      const rows = await fetchData();
+      if (received) await offerSettlementAfterReceive(batchId, rows);
     } catch {
       alert('서버와 통신할 수 없습니다.');
     }
@@ -978,40 +1148,6 @@ export default function DeptInspectionPanel() {
       alert('서버와 통신할 수 없습니다.');
     } finally {
       setOfficeEditSaving(false);
-    }
-  };
-
-  const handleArchiveBatch = async (batch: OrderBatch) => {
-    if (batch.status !== PRODUCTION_STATUS.VERIFIED) {
-      return alert('수령완료된 묶음만 명세대조로 넘길 수 있습니다.');
-    }
-    if (
-      !confirm(
-        `[${formatBatchNo(batch.id)}] 명세대조로 넘길까요?\n완료 후 명세대조 화면으로 이동합니다.`
-      )
-    ) {
-      return;
-    }
-    try {
-      const res = await fetch('/api/production/custom/dept-master/inspection', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'archive-batch', batchId: batch.id }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        alert(data.message || '명세대조 이동에 실패했습니다.');
-        return;
-      }
-      const cat =
-        activeCategory !== 'ALL'
-          ? activeCategory
-          : String(batch.items?.[0]?.category || '').trim() || 'SIGN';
-      window.location.assign(
-        `/production/custom/dept-master/settlement?category=${encodeURIComponent(cat)}`
-      );
-    } catch {
-      alert('서버와 통신할 수 없습니다.');
     }
   };
 
@@ -1110,8 +1246,9 @@ export default function DeptInspectionPanel() {
   const emailBatchKind = emailBatch
     ? getBatchLabelKind(emailBatch, activeCategory)
     : 'other';
+  /** 메일 제목·본문 첨부파일명 — UI 발주번호와 같이 「발주서」 제외 */
   const emailBatchLabel = emailBatch
-    ? formatBatchExcelBaseName(emailBatch.id, batchLabelOpts(emailBatchKind))
+    ? formatBatchListLabel(emailBatch.id, batchLabelOpts(emailBatchKind))
     : '';
 
   const emailBatchShipping = emailBatch ? formatBatchShippingForMail(emailBatch) : '';
@@ -1135,6 +1272,9 @@ export default function DeptInspectionPanel() {
 
   const emailSubject = emailBatch
     ? applyProdMailTemplate(mailSettings.subjectTemplate, emailTemplateVars)
+        .replace(/\r\n|\r|\n/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
     : '';
 
   const emailBody = emailBatch
@@ -1150,30 +1290,80 @@ export default function DeptInspectionPanel() {
       )
     : '';
 
-  const copyEmailPreview = async () => {
-    if (!emailBatch) return;
+  const handleOpenMailShortcut = async () => {
+    if (!emailBatch || mailOpenBusy) return;
+    setMailOpenBusy(true);
+    const notes: string[] = [];
+    const batchForMail = emailBatch;
     try {
       const vendorEmail = activeVendor?.email?.trim() || '';
-      await navigator.clipboard.writeText(
-        [
-          vendorEmail ? `수신 메일: ${vendorEmail}` : '수신 메일: (업체 이메일 없음)',
-          `제목: ${emailSubject}`,
-          '',
-          emailBody,
-        ].join('\n')
-      );
-      alert('수신 메일·제목·본문이 복사되었습니다.\n사내 그룹웨어 메일 창에 붙여넣기(Ctrl+V) 해주세요.');
-    } catch {
-      alert('복사에 실패했습니다. 내용을 직접 드래그해서 복사해 주세요.');
-    }
-  };
+      try {
+        await navigator.clipboard.writeText(
+          [
+            vendorEmail ? `수신 메일: ${vendorEmail}` : '수신 메일: (업체 이메일 없음)',
+            `제목: ${emailSubject}`,
+            '',
+            emailBody,
+          ].join('\n')
+        );
+        notes.push('수신·제목·본문이 클립보드에 복사되었습니다. 그룹웨어 메일에서 Ctrl+V로 붙여넣으세요.');
+      } catch {
+        notes.push('클립보드 복사에 실패했습니다. 미리보기에서 직접 복사해 주세요.');
+      }
 
-  const handleOpenMailShortcut = () => {
-    const url = buildGroupwareMailOpenUrl(
-      mailSettings.mailShortcutUrl,
-      currentUser?.email || currentUser?.userEmail || ''
-    );
-    window.open(url, '_blank', 'noopener,noreferrer');
+      // 그룹웨어는 외부 화면이라 본문·첨부를 URL로 주입할 수 없음 → 발주파일은 로컬 다운로드 후 첨부
+      if (emailBatchIsOffice) {
+        try {
+          const items = sortBatchItemsByAppliedAsc(
+            activeCategory === 'ALL'
+              ? batchForMail.items || []
+              : (batchForMail.items || []).filter((i) => i.category === activeCategory)
+          );
+          const baseName = formatBatchExcelBaseName(batchForMail.id, { office: true });
+          await downloadOfficeOrderFileBundle(items, `${baseName}_발주파일`);
+          notes.push('발주파일이 다운로드되었습니다. 메일 작성창에 첨부해 주세요.');
+        } catch (err: any) {
+          notes.push(
+            `발주파일 준비 실패: ${err?.message || '다시 발주서 다운 버튼을 이용해 주세요.'}`
+          );
+        }
+      } else {
+        const ok = await handleBatchExcel(batchForMail, { silent: true });
+        if (ok) {
+          notes.push('발주파일이 다운로드되었습니다. 메일 작성창에 첨부해 주세요.');
+        } else {
+          notes.push('발주파일 준비 실패: 다시 발주서 다운 버튼을 이용해 주세요.');
+        }
+      }
+
+      const url = buildGroupwareMailOpenUrl(
+        mailSettings.mailShortcutUrl,
+        currentUser?.email || currentUser?.userEmail || ''
+      );
+      window.open(url, '_blank', 'noopener,noreferrer');
+
+      // 메일 바로가기와 함께 발주메일 송부완료(오늘) 처리
+      const { allDispatched: alreadySent } = getBatchDispatchState(batchForMail);
+      if (!alreadySent && canAct) {
+        const ok = await confirmDispatchBatch(
+          batchForMail.id,
+          getKSTDateString(),
+          { silent: true }
+        );
+        if (ok) {
+          notes.push('발주메일 송부완료로 기록했습니다. (오늘 날짜)');
+          await fetchData();
+        } else {
+          notes.push(
+            '발주메일 송부완료 자동 기록에 실패했습니다. 「→발주메일 송부완료」로 다시 처리해 주세요.'
+          );
+        }
+      }
+
+      alert(notes.join('\n\n'));
+    } finally {
+      setMailOpenBusy(false);
+    }
   };
 
   const handleSaveGroupwareApproval = async () => {
@@ -1219,7 +1409,7 @@ export default function DeptInspectionPanel() {
         bodyTemplate: resolveProdMailBodyTemplate(data.bodyTemplate || prev.bodyTemplate),
       }));
       setMailShortcutEditor(null);
-      alert('개인 메일 바로가기 주소가 저장되었습니다.');
+      alert('그룹웨어 경로가 저장되었습니다.');
     } catch (error: any) {
       alert(`서버 저장에 실패했습니다.\n${error.message || ''}`);
     }
@@ -1435,7 +1625,7 @@ export default function DeptInspectionPanel() {
           role="tablist"
           aria-label="제작 분류 필터"
         >
-          {HISTORY_CATEGORIES.map((cat) => {
+          {visibleCategories.map((cat) => {
             const active = activeCategory === cat.id;
             const badgeCount = categoryTabCounts[cat.id] ?? 0;
             return (
@@ -1546,32 +1736,33 @@ export default function DeptInspectionPanel() {
           ) : (
             <table className="w-full table-fixed text-left border-collapse">
               <colgroup>
-                <col className="w-[4%]" />
-                <col className="w-[16%]" />
-                <col className="w-[7%]" />
-                <col className="w-[23%]" />
+                {/* 신청/기본: 세로정렬 유지 · 생성일·신청상세 축소 → 발주확인·결재·진행 확보 */}
+                <col className="w-[3%]" />
+                <col className="w-[13.5%]" />
+                <col className="w-[4.5%]" />
+                <col className="w-[15.5%]" />
                 {showGroupwareStep ? (
                   <>
-                    <col className="w-[8.5%]" />
-                    <col className="w-[7.1%]" />
-                    <col className="w-[7.1%]" />
-                    <col className="w-[7.8%]" />
-                    <col className="w-[8.5%]" />
-                    <col className="w-[7.8%]" />
-                    <col className="w-[3.2%]" />
+                    <col className="w-[10.5%]" />
+                    <col className="w-[9.5%]" />
+                    <col className="w-[9.5%]" />
+                    <col className="w-[10%]" />
+                    <col className="w-[9%]" />
+                    <col className="w-[9%]" />
+                    <col className="w-[3.5%]" />
                   </>
                 ) : (
                   <>
-                    <col className="w-[9.9%]" />
-                    <col className="w-[8.3%]" />
-                    <col className="w-[9.1%]" />
-                    <col className="w-[9.9%]" />
-                    <col className="w-[9.1%]" />
-                    <col className="w-[3.7%]" />
+                    <col className="w-[12%]" />
+                    <col className="w-[11%]" />
+                    <col className="w-[11.5%]" />
+                    <col className="w-[11.5%]" />
+                    <col className="w-[11%]" />
+                    <col className="w-[3.5%]" />
                   </>
                 )}
               </colgroup>
-              <thead className="text-indigo-900 text-[10px] font-medium border-b border-indigo-200">
+              <thead className="text-indigo-900 text-[12px] font-medium border-b border-indigo-200">
                 <tr>
                   <th
                     colSpan={4}
@@ -1625,7 +1816,9 @@ export default function DeptInspectionPanel() {
                 <tr className="bg-indigo-100">
                   <th className="h-12 px-1 text-center w-[40px]">NO</th>
                   <th className="h-12 px-2 text-left whitespace-nowrap">발주번호</th>
-                  <th className="h-12 px-2 text-left whitespace-nowrap">발주 생성일</th>
+                  <th className="h-12 px-1 text-left whitespace-nowrap" title="발주 생성일(날짜)">
+                    발주 생성일
+                  </th>
                   <th className="h-12 px-2 text-left whitespace-nowrap border-r border-slate-300">
                     신청 상세
                   </th>
@@ -1635,11 +1828,7 @@ export default function DeptInspectionPanel() {
                     }`}
                   >
                     <div className="flex flex-col items-center justify-center gap-0.5 leading-tight">
-                      {activeCategory === 'OFFICE_SUPPLIES' ? (
-                        <span className="whitespace-nowrap">견적서</span>
-                      ) : (
-                        <span className="whitespace-nowrap">발주서</span>
-                      )}
+                      <span className="whitespace-nowrap">발주서</span>
                     </div>
                   </th>
                   {showGroupwareStep ? (
@@ -1715,7 +1904,7 @@ export default function DeptInspectionPanel() {
                     /** 발주완료 후 보조 액션 — 클릭은 유지, 다음 CTA만 돋보이게 */
                     const prepActionBtnClass = allDispatched
                       ? 'bg-slate-100 hover:bg-slate-200/80 text-slate-500 border border-slate-200'
-                      : 'bg-white hover:bg-slate-50 text-slate-700 border border-slate-200';
+                      : 'bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200';
                     /** 행 액션 버튼 높이·패딩 통일 (발주서/메일/확정/이관/취소) */
                     const rowActionBtnBase =
                       'h-7 box-border inline-flex items-center justify-center px-2.5 text-[11px] font-medium rounded-lg w-full min-w-0 whitespace-nowrap transition-colors';
@@ -1729,18 +1918,18 @@ export default function DeptInspectionPanel() {
                         </td>
                         <td
                           className="px-2 text-left text-slate-800 cursor-pointer whitespace-nowrap truncate"
-                          title={formatBatchExcelBaseName(
+                          title={formatBatchListLabel(
                             batch.id,
                             batchLabelOpts(getBatchLabelKind(batch, activeCategory))
                           )}
                           onClick={() => toggleBatchExpand(batch.id)}
                         >
-                          {formatBatchExcelBaseName(
+                          {formatBatchListLabel(
                             batch.id,
                             batchLabelOpts(getBatchLabelKind(batch, activeCategory))
                           )}
                         </td>
-                        <td className="px-2 text-left text-slate-800 whitespace-nowrap">
+                        <td className="px-1 text-left text-slate-800 whitespace-nowrap tabular-nums">
                           {batch.orderedAt ? getKSTDateString(batch.orderedAt) : '-'}
                         </td>
                         <td
@@ -1773,7 +1962,7 @@ export default function DeptInspectionPanel() {
                               kind === 'jebon' ||
                               (items.length > 0 &&
                                 items.every((i) => i.category === 'JEBON'));
-                            /** 사무문구: 신청 첨부 PDF 합본 / 엑셀 이름탭+취합 */
+                            /** 사무문구: 신청 첨부 PDF 합본 / 엑셀은 취합 발주서 1탭만 */
                             if (isOffice) {
                               const busy = fileBundleBusyId === batch.id;
                               return (
@@ -1781,10 +1970,10 @@ export default function DeptInspectionPanel() {
                                   type="button"
                                   disabled={busy}
                                   onClick={() => void handleOfficeQuoteDownload(batch)}
-                                  title="묶음 안 PDF는 합본, 엑셀은 이름별 탭 + 1번째 취합 시트로 받습니다."
+                                  title="묶음 안 PDF는 합본, 엑셀은 취합 발주서 시트 1개만 받습니다."
                                   className={`${rowActionBtnBase} ${prepActionBtnClass}`}
                                 >
-                                  {busy ? '취합 중…' : '📥 견적서 다운'}
+                                  {busy ? '취합 중…' : '📥 발주서 다운'}
                                 </button>
                               );
                             }
@@ -1817,9 +2006,7 @@ export default function DeptInspectionPanel() {
                                   ? '결재 단계 완료 · 그룹웨어 기안 창을 다시 열 수 있습니다'
                                   : '그룹웨어 결재 기안 작성 창 열기'
                               }
-                              className={`inline-flex items-center justify-center text-[11px] font-medium hover:underline ${
-                                allDispatched ? 'text-slate-500' : 'text-indigo-700'
-                              }`}
+                              className={`${rowActionBtnBase} ${prepActionBtnClass}`}
                             >
                               사무용품(다과)신청서 ↗
                             </a>
@@ -1841,11 +2028,38 @@ export default function DeptInspectionPanel() {
                         </td>
                         <td className="px-2 text-center border-r border-slate-300">
                           {allDispatched ? (
-                            <span className="font-medium text-slate-800 whitespace-nowrap">
-                              {batch.dispatchedAt
-                                ? getKSTDateString(batch.dispatchedAt)
-                                : '-'}
-                            </span>
+                            <div className="inline-flex items-center justify-center gap-0.5">
+                              <span className="font-medium text-slate-800 whitespace-nowrap tabular-nums">
+                                {batch.dispatchedAt
+                                  ? getKSTDateString(batch.dispatchedAt)
+                                  : '-'}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={!canAct}
+                                title="발주메일 송부완료 취소"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleCancelDispatch(batch);
+                                }}
+                                className={`inline-flex items-center justify-center w-7 h-7 rounded-lg transition-colors ${
+                                  canAct
+                                    ? 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
+                                    : 'text-slate-300 cursor-not-allowed'
+                                }`}
+                              >
+                                <svg
+                                  viewBox="0 0 20 20"
+                                  className="w-4 h-4"
+                                  fill="currentColor"
+                                  aria-hidden
+                                >
+                                  <circle cx="10" cy="4.5" r="1.6" />
+                                  <circle cx="10" cy="10" r="1.6" />
+                                  <circle cx="10" cy="15.5" r="1.6" />
+                                </svg>
+                              </button>
+                            </div>
                           ) : (
                             <button
                               type="button"
@@ -1858,7 +2072,7 @@ export default function DeptInspectionPanel() {
                                   : DISABLED_ACTION_BTN
                               }`}
                             >
-                              →발주확정하기
+                              →발주메일 송부완료
                             </button>
                           )}
                         </td>
@@ -1984,18 +2198,18 @@ export default function DeptInspectionPanel() {
                               NO
                             </td>
                             <td className="h-11 px-2 text-left whitespace-nowrap">관리번호</td>
-                            <td className="h-11 px-2 text-left whitespace-nowrap">신청일</td>
+                            <td className="h-11 px-1 text-left whitespace-nowrap">신청일</td>
                             <td className="h-11 px-2 text-left border-r border-slate-300">
-                              <div className="flex items-center justify-between gap-2 min-w-0">
+                              <div className="flex items-center justify-between gap-1.5 min-w-0">
                                 <span className="whitespace-nowrap">관리용 제목</span>
-                                <span className="whitespace-nowrap">신청자</span>
+                                <span className="whitespace-nowrap shrink-0">신청자</span>
                               </div>
                             </td>
                             <td
                               colSpan={orderProgressColSpan}
                               className="h-11 px-2 text-center border-r border-slate-300 whitespace-nowrap"
                             >
-                              견적 품목 (외주견적서~발주확정)
+                              견적 품목 · 코드 (외주견적서~발주확정)
                             </td>
                             <td className="h-11 px-1 py-1 text-center align-middle">
                               {(() => {
@@ -2040,11 +2254,11 @@ export default function DeptInspectionPanel() {
                               NO
                             </td>
                             <td className="h-9 px-2 text-left whitespace-nowrap">관리번호</td>
-                            <td className="h-9 px-2 text-left whitespace-nowrap">신청일</td>
+                            <td className="h-9 px-1 text-left whitespace-nowrap">신청일</td>
                             <td className="h-9 px-2 text-left border-r border-slate-300">
-                              <div className="flex items-center justify-between gap-2 min-w-0">
+                              <div className="flex items-center justify-between gap-1.5 min-w-0">
                                 <span className="whitespace-nowrap">관리용 제목</span>
-                                <span className="whitespace-nowrap">신청자</span>
+                                <span className="whitespace-nowrap shrink-0">신청자</span>
                               </div>
                             </td>
                             <td className="h-9 px-2 text-center whitespace-nowrap border-r border-slate-300">
@@ -2143,7 +2357,7 @@ export default function DeptInspectionPanel() {
                                 >
                                   {item.postNumber}
                                 </td>
-                                <td className="px-2 text-left text-slate-800 whitespace-nowrap bg-slate-50/80">
+                                <td className="px-1 text-left text-slate-800 whitespace-nowrap tabular-nums bg-slate-50/80">
                                   {getKSTDateString(item.createdAt)}
                                 </td>
                                 <td
@@ -2152,11 +2366,11 @@ export default function DeptInspectionPanel() {
                                     .filter(Boolean)
                                     .join(' / ')}
                                 >
-                                  <div className="flex items-center justify-between gap-2 min-w-0">
+                                  <div className="flex items-center justify-between gap-1.5 min-w-0">
                                     <span className="truncate min-w-0 flex-1 font-medium text-slate-800">
                                       {item.title || '-'}
                                     </span>
-                                    <span className="min-w-0 max-w-[4.5rem] text-right truncate text-slate-800">
+                                    <span className="shrink-0 max-w-[3.75rem] text-right truncate text-slate-800">
                                       {item.userName || '-'}
                                     </span>
                                   </div>
@@ -2225,10 +2439,28 @@ export default function DeptInspectionPanel() {
                                   <td
                                     colSpan={orderProgressColSpan}
                                     className="px-2 text-left border-r border-slate-300 bg-slate-50/50"
-                                    title={line.productName || ''}
+                                    title={
+                                      [line.code, line.productName].filter(Boolean).join(' · ') ||
+                                      ''
+                                    }
                                   >
                                     {editing ? (
                                       <div className="flex items-center gap-2 min-w-0">
+                                        <input
+                                          type="text"
+                                          value={line.code || ''}
+                                          onChange={(e) => {
+                                            const v = e.target.value;
+                                            setOfficeEditDrafts((prev) =>
+                                              prev.map((row, i) =>
+                                                i === lineIdx ? { ...row, code: v } : row
+                                              )
+                                            );
+                                          }}
+                                          className="w-[6.5rem] shrink-0 rounded border border-amber-300 bg-white px-1.5 py-0.5 text-[11px] font-mono outline-none"
+                                          placeholder="코드"
+                                          title="견적서 코드번호"
+                                        />
                                         <input
                                           type="text"
                                           value={line.productName}
@@ -2286,13 +2518,23 @@ export default function DeptInspectionPanel() {
                                       </div>
                                     ) : (
                                       <div className="flex items-center gap-2 min-w-0">
-                                        <span className="truncate flex-1">
+                                        <span className="truncate flex-1 min-w-0">
                                           {line.lineNo > 0 && (
                                             <span className="text-[10px] text-slate-400 font-mono mr-1">
                                               #{line.lineNo}
                                             </span>
                                           )}
-                                          {line.productName || '-'}
+                                          {String(line.code || '').trim() ? (
+                                            <span
+                                              className="inline-block max-w-[7rem] truncate align-bottom text-[11px] font-mono font-medium text-indigo-700 mr-1.5"
+                                              title={`코드 ${line.code}`}
+                                            >
+                                              {line.code}
+                                            </span>
+                                          ) : null}
+                                          <span title={line.productName || ''}>
+                                            {line.productName || '-'}
+                                          </span>
                                         </span>
                                         {line.qty > 0 && (
                                           <span className="shrink-0 text-[10px] font-medium text-slate-500 tabular-nums">
@@ -2342,7 +2584,7 @@ export default function DeptInspectionPanel() {
                                                 '클릭 시 이 품목 수령 해제'
                                               }
                                               onClick={() =>
-                                                handleConfirmReceiveLine(item, line, false)
+                                                handleConfirmReceiveLine(item, line, false, batch)
                                               }
                                               className={`px-2.5 py-1 text-[10px] font-medium rounded-lg whitespace-nowrap ${
                                                 canAct
@@ -2362,7 +2604,7 @@ export default function DeptInspectionPanel() {
                                               '이 품목 수령 체크'
                                             }
                                             onClick={() =>
-                                              handleConfirmReceiveLine(item, line, true)
+                                              handleConfirmReceiveLine(item, line, true, batch)
                                             }
                                             className={`px-2.5 py-1 text-[10px] font-medium rounded-lg whitespace-nowrap ${
                                               canAct
@@ -2474,7 +2716,7 @@ export default function DeptInspectionPanel() {
                                               title={
                                                 '남은 품목 포함 전체 수령확정'
                                               }
-                                              onClick={() => handleConfirmReceive(item)}
+                                              onClick={() => handleConfirmReceive(item, batch)}
                                               className={`px-2.5 py-1 text-[10px] font-medium rounded-lg whitespace-nowrap ${
                                                 canAct
                                                   ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
@@ -2522,7 +2764,7 @@ export default function DeptInspectionPanel() {
                               >
                                 {item.postNumber}
                               </td>
-                              <td className="px-2 text-left text-slate-800 whitespace-nowrap bg-slate-50/80">
+                              <td className="px-1 text-left text-slate-800 whitespace-nowrap tabular-nums bg-slate-50/80">
                                 {getKSTDateString(item.createdAt)}
                               </td>
                               <td
@@ -2531,11 +2773,11 @@ export default function DeptInspectionPanel() {
                                   .filter(Boolean)
                                   .join(' / ')}
                               >
-                                <div className="flex items-center justify-between gap-2 min-w-0">
+                                <div className="flex items-center justify-between gap-1.5 min-w-0">
                                   <span className="truncate min-w-0 flex-1 font-medium text-slate-800">
                                     {item.title || '-'}
                                   </span>
-                                  <span className="min-w-0 max-w-[4.5rem] text-right truncate text-slate-800">
+                                  <span className="shrink-0 max-w-[3.75rem] text-right truncate text-slate-800">
                                     {item.userName || '-'}
                                   </span>
                                 </div>
@@ -2587,7 +2829,7 @@ export default function DeptInspectionPanel() {
                                       type="button"
                                       disabled={!canAct}
                                       title={undefined}
-                                      onClick={() => handleConfirmReceive(item)}
+                                      onClick={() => handleConfirmReceive(item, batch)}
                                       className={`px-2.5 py-1 text-[10px] font-medium rounded-lg whitespace-nowrap transition-colors ${
                                         canAct
                                           ? 'bg-emerald-50/80 text-emerald-700 border border-emerald-400 hover:bg-emerald-100'
@@ -2629,18 +2871,19 @@ export default function DeptInspectionPanel() {
       {emailBatch && (
         <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center z-50 p-4 animate-fade-in">
           <div className="bg-white border border-slate-200 rounded-[2.5rem] shadow-2xl max-w-4xl w-full p-8 space-y-6">
-            <div className="border-b border-slate-100 pb-5 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
-              <div className="flex-1">
+            <div className="border-b border-slate-100 pb-5 space-y-4">
+              <div className="w-full min-w-0">
                 <h2 className="text-lg font-black text-slate-900 flex items-center gap-2">
                   📋 그룹웨어 발송용 메일 양식 미리보기
                 </h2>
                 <p className="text-xs text-slate-500 font-bold mt-2 leading-relaxed">
-                  수신 업체를 선택하면 본문이 자동으로 변경됩니다.
+                  1) 수신 업체를 선택시 본문 자동 반영됩니다.
                   <br />
-                  복사 후 그룹웨어에 붙여넣으세요. 제목·본문·바로가기 주소는 로그인 계정별 개인 설정입니다.
+                  2) 바로가기 클릭시 (제목·본문 복사) + (발주파일 다운로드) + (그룹웨어 메일 창
+                  열기) + (발주메일 송부완료 처리) 됩니다.
                 </p>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 w-full">
                 <select
                   value={selectedVendorId}
                   onChange={(e) => setSelectedVendorId(e.target.value)}
@@ -2657,6 +2900,22 @@ export default function DeptInspectionPanel() {
                 <button
                   type="button"
                   disabled={!canAct}
+                  title={undefined}
+                  onClick={() => {
+                    setVendorForm(EMPTY_VENDOR_FORM);
+                    setIsVendorModalOpen(true);
+                  }}
+                  className={`px-4 py-2.5 font-black text-xs rounded-xl transition-colors whitespace-nowrap shadow-sm ${
+                    canAct
+                      ? 'bg-slate-800 text-white hover:bg-slate-900'
+                      : DISABLED_ACTION_BTN
+                  }`}
+                >
+                  ⚙️ 업체 관리
+                </button>
+                <button
+                  type="button"
+                  disabled={!canAct}
                   title={'로그인 계정별 제목·본문 양식'}
                   onClick={() => {
                     setMailTemplateEditor({
@@ -2670,23 +2929,19 @@ export default function DeptInspectionPanel() {
                       : DISABLED_ACTION_BTN
                   }`}
                 >
-                  ⚙️ 개인 본문 설정
+                  ⚙️ 개인 본문 문구 설정
                 </button>
                 <button
                   type="button"
-                  disabled={!canAct}
-                  title={undefined}
+                  title="로그인 계정별 그룹웨어 메일 바로가기 주소"
                   onClick={() => {
-                    setVendorForm(EMPTY_VENDOR_FORM);
-                    setIsVendorModalOpen(true);
+                    setMailShortcutEditor(
+                      resolveProdMailShortcutUrl(mailSettings.mailShortcutUrl)
+                    );
                   }}
-                  className={`px-4 py-2.5 font-black text-xs rounded-xl transition-colors whitespace-nowrap shadow-sm ${
-                    canAct
-                      ? 'bg-slate-800 text-white hover:bg-slate-900'
-                      : DISABLED_ACTION_BTN
-                  }`}
+                  className="px-4 py-2.5 font-black text-xs rounded-xl shadow-sm bg-slate-800 text-white hover:bg-slate-900 transition-colors whitespace-nowrap"
                 >
-                  ⚙️ 업체 관리
+                  ⚙ 그룹웨어 경로설정
                 </button>
               </div>
             </div>
@@ -2706,7 +2961,7 @@ export default function DeptInspectionPanel() {
                 <label className="block text-xs font-black text-slate-500 mb-1.5 ml-1">
                   메일 제목 (클릭 시 자동 선택)
                 </label>
-                <div className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-black text-slate-800 select-all cursor-text">
+                <div className="w-full min-w-0 overflow-x-auto p-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-black text-slate-800 select-all cursor-text whitespace-nowrap">
                   {emailSubject}
                 </div>
               </div>
@@ -2723,7 +2978,7 @@ export default function DeptInspectionPanel() {
               </div>
             </div>
 
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 mt-2">
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 mt-2 flex-wrap">
               <button
                 type="button"
                 onClick={() => setEmailBatch(null)}
@@ -2733,34 +2988,15 @@ export default function DeptInspectionPanel() {
               </button>
               <button
                 type="button"
-                onClick={copyEmailPreview}
-                title="수신 메일·제목·본문을 클립보드에 복사합니다"
-                className="px-6 py-2.5 bg-indigo-600 text-white font-black text-xs rounded-xl hover:bg-indigo-700 shadow-md transition-colors"
+                disabled={mailOpenBusy}
+                onClick={() => void handleOpenMailShortcut()}
+                title="제목·본문 복사 + 발주파일 다운로드 후 그룹웨어 메일 창 열기"
+                className="px-6 py-2.5 bg-indigo-600 text-white font-black text-xs rounded-xl hover:bg-indigo-700 shadow-md transition-colors disabled:opacity-60"
               >
-                📝 메일·제목·본문 전체 복사하기
+                {mailOpenBusy
+                  ? '준비 중…'
+                  : '전체복사 / 발주확정 / 그룹웨어 메일 바로가기 ↗'}
               </button>
-              <div className="flex items-center">
-                <button
-                  type="button"
-                  onClick={handleOpenMailShortcut}
-                  title="그룹웨어 메일 작성 창 열기 (붙여넣기용)"
-                  className="px-6 py-2.5 bg-slate-800 text-white font-black text-xs rounded-l-xl hover:bg-slate-900 shadow-md transition-colors"
-                >
-                  그룹웨어 메일로 바로가기 ↗
-                </button>
-                <button
-                  type="button"
-                  title="로그인 계정별 메일 바로가기 주소"
-                  onClick={() => {
-                    setMailShortcutEditor(
-                      resolveProdMailShortcutUrl(mailSettings.mailShortcutUrl)
-                    );
-                  }}
-                  className="px-3 py-2.5 font-black text-xs rounded-r-xl shadow-md border-l border-slate-600 bg-slate-700 text-white hover:bg-slate-600"
-                >
-                  ⚙ 개인설정
-                </button>
-              </div>
             </div>
           </div>
         </div>
@@ -2807,7 +3043,7 @@ export default function DeptInspectionPanel() {
       {mailShortcutEditor != null && (
         <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-900/50 p-4">
           <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
-            <h3 className="text-base font-black text-slate-900">개인 메일 바로가기 설정</h3>
+            <h3 className="text-base font-black text-slate-900">그룹웨어 경로설정</h3>
             <p className="mt-2 text-[11px] font-bold leading-relaxed text-slate-500">
               기본 경로가 이미 들어 있습니다. 전체 URL을 붙여넣어도{' '}
               <span className="text-slate-700">token·currentemail은 저장 시 자동 제거</span>
@@ -3030,8 +3266,9 @@ export default function DeptInspectionPanel() {
               <button
                 type="button"
                 disabled={!canAct}
-                title={undefined}
+                title={!canAct ? '편집 권한(Edit)이 필요합니다.' : undefined}
                 onClick={async () => {
+                  if (!canAct) return;
                   if (
                     !confirm(
                       '시드 기본 외주업체(아트로릭·한생미디어 3종·드림디포) 중 없거나 삭제된 항목만 다시 채웁니다.\n이미 있는 업체 값은 변경되지 않습니다. 계속할까요?'
@@ -3059,7 +3296,7 @@ export default function DeptInspectionPanel() {
                     : DISABLED_ACTION_BTN
                 }`}
               >
-                시드 항목 복구
+                시드 항목 복구(Edit)
               </button>
               <button
                 type="button"
@@ -3173,7 +3410,7 @@ export default function DeptInspectionPanel() {
                 className="font-mono font-bold text-indigo-700 text-xs sm:text-[13px] break-all leading-snug tracking-tight"
                 title={dispatchModalBatch.id}
               >
-                {formatBatchExcelBaseName(
+                {formatBatchListLabel(
                   dispatchModalBatch.id,
                   batchLabelOpts(getBatchLabelKind(dispatchModalBatch, activeCategory))
                 )}
@@ -3236,22 +3473,35 @@ export default function DeptInspectionPanel() {
             style={{ top: actionMenu.top, left: actionMenu.left }}
             className="fixed z-[500] w-[220px] rounded-xl border border-slate-200 bg-white shadow-lg py-1 text-left"
           >
-            <button
-              type="button"
-              disabled={
-                !canAct ||
-                batches.find((b) => b.id === actionMenu.id)?.status !== PRODUCTION_STATUS.ORDERED
-              }
-              className="w-full px-3 py-2 text-left text-[11px] font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-40 disabled:text-slate-400 disabled:hover:bg-white whitespace-nowrap"
-              onClick={() => {
-                const batch = batches.find((b) => b.id === actionMenu.id);
-                setActionMenu(null);
-                if (!batch) return;
-                void handleCancelBatch(batch);
-              }}
-            >
-              ↺ 신청대기 복구 · 발주진행 취소
-            </button>
+            {(() => {
+              const menuBatch = batches.find((b) => b.id === actionMenu.id);
+              const dispatchedLocked = menuBatch
+                ? getBatchDispatchState(menuBatch).allDispatched
+                : true;
+              const canRestore =
+                canAct &&
+                menuBatch?.status === PRODUCTION_STATUS.ORDERED &&
+                !dispatchedLocked;
+              return (
+                <button
+                  type="button"
+                  disabled={!canRestore}
+                  title={
+                    dispatchedLocked
+                      ? '발주메일 송부완료를 먼저 취소해야 신청대기판으로 복구할 수 있습니다'
+                      : '묶음 해제 후 신청대기판으로 복구'
+                  }
+                  className="w-full px-3 py-2 text-left text-[11px] font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-40 disabled:text-slate-400 disabled:hover:bg-white whitespace-nowrap"
+                  onClick={() => {
+                    setActionMenu(null);
+                    if (!menuBatch || !canRestore) return;
+                    void handleCancelBatch(menuBatch);
+                  }}
+                >
+                  ↺ 신청대기판 복구
+                </button>
+              );
+            })()}
           </div>,
           document.body
         )}

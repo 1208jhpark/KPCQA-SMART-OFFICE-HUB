@@ -16,5 +16,11 @@
     "published": true,
     "updatedAt": "2026-09-14T04:35:32.765Z",
     "updatedBy": "관리자"
+  },
+  "PRINT": {
+    "category": "PRINT",
+    "published": true,
+    "updatedAt": "2026-12-14T05:31:43.606Z",
+    "updatedBy": "시스템운영자lv1"
   }
 }

@@ -2,7 +2,6 @@ import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { Prisma } from '@prisma/client';
 import {
-  authorizeApi,
   authorizeAnyMenuPaths,
   authErrorToResponse,
 } from '@/lib/server-auth-guard';
@@ -10,21 +9,24 @@ import {
   assertProductionRowInDeptScope,
   buildProductionDeptScopeWhere,
   isProductionScopeEmpty,
+  PRODUCTION_NO_UNIT_MESSAGE,
+  resolveProductionDeptScopeFromAuth,
   withProductionDeptDisplayNames,
+  type ProductionDeptScope,
 } from '@/lib/production-dept-scope';
+import {
+  productionCategoryWhere,
+  productionDeptFamilyPaths,
+  resolveAccessibleProductionCategories,
+} from '@/lib/production-line';
 
 export const dynamic = 'force-dynamic';
 
-const MENU_PATH = '/production/custom/dept-master/settlement';
+const SETTLEMENT_WRITE_PATHS = productionDeptFamilyPaths('settlement');
 const READ_PATHS = [
-  '/production/custom/dept-master/order',
-  '/production/custom/dept-master/inspection',
-  '/production/custom/dept-master/settlement',
-  '/production/custom/dept-master/archive',
+  ...productionDeptFamilyPaths(),
   '/production/custom/admin/dashboard',
 ];
-
-type ScopeUnit = { id: string; unit_name: string };
 
 function asOptionsRecord(value: unknown): Record<string, unknown> {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
@@ -83,80 +85,12 @@ function resolveBatchAppliedAt(items: Array<{ createdAt: Date; updatedAt: Date; 
   return updated.length > 0 ? new Date(Math.min(...updated)).toISOString() : null;
 }
 
-function resolveScopeFromUnits(
-  myUnit: { id: string; unit_name: string },
-  allUnits: Array<{ id: string; unit_name: string; parent_id: string | null }>,
-  viewScopeRaw: string
-): { myUnit: ScopeUnit; scopeUnits: ScopeUnit[]; scopeNames: string[]; viewScope: string } {
-  const viewScope = String(viewScopeRaw || 'DEPT').toUpperCase();
-  const scopeUnits: ScopeUnit[] = [];
-  const seen = new Set<string>();
-
-  const push = (u: { id: string; unit_name: string } | null | undefined) => {
-    if (!u?.id || !u.unit_name || seen.has(u.id)) return;
-    seen.add(u.id);
-    scopeUnits.push({ id: u.id, unit_name: u.unit_name });
-  };
-
-  push({ id: myUnit.id, unit_name: myUnit.unit_name });
-
-  if (viewScope === 'DEPT') {
-    allUnits
-      .filter((u) => u.parent_id === myUnit.id)
-      .sort((a, b) => a.unit_name.localeCompare(b.unit_name, 'ko'))
-      .forEach((c) => push(c));
-  } else if (viewScope === 'TOTAL') {
-    const children: ScopeUnit[] = [];
-    const walk = (parentId: string) => {
-      allUnits
-        .filter((u) => u.parent_id === parentId)
-        .forEach((c) => {
-          children.push({ id: c.id, unit_name: c.unit_name });
-          walk(c.id);
-        });
-    };
-    walk(myUnit.id);
-    children
-      .sort((a, b) => a.unit_name.localeCompare(b.unit_name, 'ko'))
-      .forEach((c) => push(c));
-  }
-
-  return {
-    myUnit: { id: myUnit.id, unit_name: myUnit.unit_name },
-    scopeUnits,
-    scopeNames: scopeUnits.map((u) => u.unit_name),
-    viewScope,
-  };
-}
-
-function buildSettlementScope(auth: {
-  user: { unit?: { id: string; unit_name: string } | null };
-  unitsList?: unknown[];
-  permission: { viewScope?: string; editScope?: string; myRole?: string; isMaster?: boolean };
-}) {
-  const myUnit = auth.user.unit;
-  if (!myUnit?.id || !myUnit.unit_name) return null;
-
-  const allUnits = (auth.unitsList || []).map((u: any) => ({
-    id: u.id as string,
-    unit_name: u.unit_name as string,
-    parent_id: (u.parent_id ?? null) as string | null,
-  }));
-
-  const scopeKey =
-    auth.permission.isMaster || auth.permission.myRole === 'LV_1'
-      ? 'TOTAL'
-      : String(auth.permission.editScope || auth.permission.viewScope || 'DEPT');
-
-  return resolveScopeFromUnits(
-    { id: myUnit.id, unit_name: myUnit.unit_name },
-    allUnits,
-    scopeKey
-  );
+function buildSettlementScope(auth: Parameters<typeof resolveProductionDeptScopeFromAuth>[0]) {
+  return resolveProductionDeptScopeFromAuth(auth, 'write');
 }
 
 function assertRowInDeptScope(
-  scope: ReturnType<typeof resolveScopeFromUnits> | null,
+  scope: ProductionDeptScope | null,
   row: { unitId?: string | null; deptName?: string | null }
 ) {
   return assertProductionRowInDeptScope(scope, row);
@@ -172,13 +106,18 @@ type InspectBatchInput = {
 /** 명세 검수 결과 저장 — PUT / POST action=inspect 공통 */
 async function persistInspectBatches(
   scope: NonNullable<ReturnType<typeof buildSettlementScope>>,
-  rows: InspectBatchInput[]
+  rows: InspectBatchInput[],
+  allowedCategories: string[] | null = null
 ): Promise<{ ok: true; count: number } | { ok: false; status: number; message: string }> {
   if (rows.length === 0) {
     return { ok: false, status: 400, message: '저장할 검수 묶음이 없습니다.' };
   }
+  if (Array.isArray(allowedCategories) && allowedCategories.length === 0) {
+    return { ok: false, status: 403, message: '해당 제작 라인 정산 권한이 없습니다.' };
+  }
 
   const scopeWhere = buildProductionDeptScopeWhere(scope);
+  const categoryWhere = productionCategoryWhere(allowedCategories);
   let count = 0;
 
   for (const row of rows) {
@@ -203,6 +142,7 @@ async function persistInspectBatches(
             status: 'VERIFIED',
           },
           ...(scopeWhere ? [scopeWhere] : []),
+          ...(categoryWhere ? [categoryWhere] : []),
         ],
       },
     });
@@ -253,27 +193,20 @@ export async function GET() {
   try {
     const auth = await authorizeAnyMenuPaths(READ_PATHS);
 
-    const myUnit = auth.user.unit;
-    if (!myUnit?.id || !myUnit.unit_name) {
-      return NextResponse.json(
-        { error: '부서 정보가 등록되지 않은 사용자입니다.' },
-        { status: 403 }
-      );
+    const scope = resolveProductionDeptScopeFromAuth(auth, 'view');
+    if (!scope) {
+      return NextResponse.json({ error: PRODUCTION_NO_UNIT_MESSAGE }, { status: 403 });
     }
 
-    const allUnits = (auth.unitsList || []).map((u: any) => ({
-      id: u.id as string,
-      unit_name: u.unit_name as string,
-      parent_id: (u.parent_id ?? null) as string | null,
-    }));
-
-    const scope = resolveScopeFromUnits(
-      { id: myUnit.id, unit_name: myUnit.unit_name },
-      allUnits,
-      auth.permission.viewScope
+    const allowedCategories = resolveAccessibleProductionCategories(
+      auth,
+      'settlement'
     );
-
-    if (scope.viewScope === 'NONE' || isProductionScopeEmpty(scope)) {
+    if (
+      scope.viewScope === 'NONE' ||
+      isProductionScopeEmpty(scope) ||
+      (Array.isArray(allowedCategories) && allowedCategories.length === 0)
+    ) {
       return NextResponse.json({
         batches: [],
         scopeUnits: scope.scopeUnits,
@@ -283,6 +216,7 @@ export async function GET() {
     }
 
     const scopeWhere = buildProductionDeptScopeWhere(scope);
+    const categoryWhere = productionCategoryWhere(allowedCategories);
     const requests = await withProductionDeptDisplayNames(
       await prisma.productionRequest.findMany({
         where: {
@@ -291,6 +225,7 @@ export async function GET() {
             { status: 'VERIFIED' },
             { batchId: { not: null } },
             ...(scopeWhere ? [scopeWhere] : []),
+            ...(categoryWhere ? [categoryWhere] : []),
           ],
         },
         orderBy: { updatedAt: 'desc' },
@@ -401,18 +336,19 @@ export async function GET() {
 /** [PUT] 명세서 검수 결과 저장 */
 export async function PUT(req: Request) {
   try {
-    const auth = await authorizeApi(MENU_PATH);
+    const auth = await authorizeAnyMenuPaths(SETTLEMENT_WRITE_PATHS, { requireEditor: true });
+    const allowedCategories = resolveAccessibleProductionCategories(auth, 'settlement');
     const scope = buildSettlementScope(auth);
     if (!scope || isProductionScopeEmpty(scope)) {
       return NextResponse.json(
-        { message: '부서 스코프가 없어 처리할 수 없습니다.' },
+        { message: PRODUCTION_NO_UNIT_MESSAGE },
         { status: 403 }
       );
     }
 
     const body = await req.json().catch(() => ({}));
     const rows: InspectBatchInput[] = Array.isArray(body?.batches) ? body.batches : [];
-    const result = await persistInspectBatches(scope, rows);
+    const result = await persistInspectBatches(scope, rows, allowedCategories);
     if (!result.ok) {
       return NextResponse.json({ message: result.message }, { status: result.status });
     }
@@ -436,16 +372,17 @@ export async function POST(req: Request) {
 
     if (action === 'inspect') {
       // UI는 PUT 사용. POST는 호환용 — 로직은 persistInspectBatches 한곳만.
-      const auth = await authorizeApi(MENU_PATH);
+      const auth = await authorizeAnyMenuPaths(SETTLEMENT_WRITE_PATHS, { requireEditor: true });
+      const allowedCategories = resolveAccessibleProductionCategories(auth, 'settlement');
       const scope = buildSettlementScope(auth);
       if (!scope || isProductionScopeEmpty(scope)) {
         return NextResponse.json(
-          { message: '부서 스코프가 없어 처리할 수 없습니다.' },
+          { message: PRODUCTION_NO_UNIT_MESSAGE },
           { status: 403 }
         );
       }
       const rows: InspectBatchInput[] = Array.isArray(body?.batches) ? body.batches : [];
-      const result = await persistInspectBatches(scope, rows);
+      const result = await persistInspectBatches(scope, rows, allowedCategories);
       if (!result.ok) {
         return NextResponse.json({ message: result.message }, { status: result.status });
       }
@@ -453,15 +390,17 @@ export async function POST(req: Request) {
     }
 
     if (action === 'statement-match') {
-      const auth = await authorizeApi(MENU_PATH);
+      const auth = await authorizeAnyMenuPaths(SETTLEMENT_WRITE_PATHS, { requireEditor: true });
+      const allowedCategories = resolveAccessibleProductionCategories(auth, 'settlement');
       const scope = buildSettlementScope(auth);
       if (!scope || isProductionScopeEmpty(scope)) {
         return NextResponse.json(
-          { message: '부서 스코프가 없어 처리할 수 없습니다.' },
+          { message: PRODUCTION_NO_UNIT_MESSAGE },
           { status: 403 }
         );
       }
       const scopeWhere = buildProductionDeptScopeWhere(scope);
+      const categoryWhere = productionCategoryWhere(allowedCategories);
 
       const batchId = String(body.batchId || '').trim();
       const prices = Array.isArray(body.prices) ? body.prices : [];
@@ -501,9 +440,10 @@ export async function POST(req: Request) {
                 status: 'VERIFIED',
               },
               ...(scopeWhere ? [scopeWhere] : []),
+              ...(categoryWhere ? [categoryWhere] : []),
             ],
           },
-          select: { options: true, unitId: true, deptName: true },
+          select: { options: true, unitId: true, deptName: true, category: true },
         });
         if (!item || !assertRowInDeptScope(scope, item)) continue;
 
@@ -538,6 +478,7 @@ export async function POST(req: Request) {
                 status: 'VERIFIED',
               },
               ...(scopeWhere ? [scopeWhere] : []),
+              ...(categoryWhere ? [categoryWhere] : []),
             ],
           },
           data: {
@@ -557,11 +498,12 @@ export async function POST(req: Request) {
 
     // 정산 → 검수 되돌리기 (inspection의 archive-batch 반대)
     if (action === 'revert-to-inspection') {
-      const auth = await authorizeApi(MENU_PATH);
+      const auth = await authorizeAnyMenuPaths(SETTLEMENT_WRITE_PATHS, { requireEditor: true });
+      const allowedCategories = resolveAccessibleProductionCategories(auth, 'settlement');
       const scope = buildSettlementScope(auth);
       if (!scope || isProductionScopeEmpty(scope)) {
         return NextResponse.json(
-          { message: '부서 스코프가 없어 처리할 수 없습니다.' },
+          { message: PRODUCTION_NO_UNIT_MESSAGE },
           { status: 403 }
         );
       }
@@ -572,11 +514,13 @@ export async function POST(req: Request) {
       }
 
       const scopeWhere = buildProductionDeptScopeWhere(scope);
+      const categoryWhere = productionCategoryWhere(allowedCategories);
       const rows = await prisma.productionRequest.findMany({
         where: {
           AND: [
             { batchId, status: 'VERIFIED', isArchived: true },
             ...(scopeWhere ? [scopeWhere] : []),
+            ...(categoryWhere ? [categoryWhere] : []),
           ],
         },
       });
@@ -623,11 +567,12 @@ export async function POST(req: Request) {
     // 정상 UI는 inspection `archive-batch` 사용.
     // settlement에도 동일 action·메타를 맞춰 두면 경로가 갈라져도 이관자 기록이 비지 않음.
     if (action === 'archive-batch') {
-      const auth = await authorizeApi(MENU_PATH);
+      const auth = await authorizeAnyMenuPaths(SETTLEMENT_WRITE_PATHS, { requireEditor: true });
+      const allowedCategories = resolveAccessibleProductionCategories(auth, 'settlement');
       const scope = buildSettlementScope(auth);
       if (!scope || isProductionScopeEmpty(scope)) {
         return NextResponse.json(
-          { message: '부서 스코프가 없어 처리할 수 없습니다.' },
+          { message: PRODUCTION_NO_UNIT_MESSAGE },
           { status: 403 }
         );
       }
@@ -638,11 +583,13 @@ export async function POST(req: Request) {
       }
 
       const scopeWhere = buildProductionDeptScopeWhere(scope);
+      const categoryWhere = productionCategoryWhere(allowedCategories);
       const rows = await prisma.productionRequest.findMany({
         where: {
           AND: [
             { batchId, status: 'VERIFIED', isArchived: false },
             ...(scopeWhere ? [scopeWhere] : []),
+            ...(categoryWhere ? [categoryWhere] : []),
           ],
         },
       });

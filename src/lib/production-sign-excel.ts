@@ -173,7 +173,6 @@ export const SIGN_ORDER_HEADERS = [
   '프로젝트명',
   '인증번호',
   '현판 유효기간',
-  '추가제작변수',
   '수령인 성명',
   '수령인 연락처',
   '배송지',
@@ -202,7 +201,6 @@ const SIGN_ORDER_GROUPS: {
       '프로젝트명',
       '인증번호',
       '현판 유효기간',
-      '추가제작변수',
     ],
     ...ORDER_EXCEL_CONTENT_COLORS,
   },
@@ -228,7 +226,6 @@ const SIGN_ORDER_CENTER_KEYS = new Set<SignOrderHeader>([
   '현판 규격',
   '인증번호',
   '현판 유효기간',
-  '추가제작변수',
   '수령인 성명',
   '수령인 연락처',
   '소속부서',
@@ -260,7 +257,6 @@ export function buildSignOrderExcelRow(
     프로젝트명: dash(projectOrCompanyName(opts)),
     인증번호: dash(opts.certNumber),
     '현판 유효기간': dash(displaySignValidPeriod(opts.formattedValidPeriod)),
-    추가제작변수: dash(formatCustomRequests(opts.customRequests)),
     '수령인 성명': dash(opts.receiverName),
     '수령인 연락처': dash(opts.receiverPhone),
     배송지: dash(buildShippingCombined(opts)),
@@ -619,7 +615,6 @@ export const JEBON_ORDER_HEADERS = [
   '표지면수',
   '본문스팩',
   '본문면수',
-  '추가제작변수',
   '수령인 성명',
   '수령인 연락처',
   '배송지',
@@ -644,7 +639,6 @@ const JEBON_ORDER_GROUPS: OrderExcelGroup<JebonOrderHeader>[] = [
       '표지면수',
       '본문스팩',
       '본문면수',
-      '추가제작변수',
     ],
     ...ORDER_EXCEL_CONTENT_COLORS,
   },
@@ -691,7 +685,6 @@ export function buildJebonOrderExcelRow(
     본문면수: dash(
       displayJebonPageCount(opts.innerPageFromAttachment, opts.innerPageCount, 'order')
     ),
-    추가제작변수: dash(formatCustomRequests(opts.customRequests)),
     '수령인 성명': dash(opts.receiverName),
     '수령인 연락처': dash(opts.receiverPhone),
     배송지: dash(buildShippingCombined(opts)),
@@ -722,11 +715,7 @@ export async function writeJebonOrderExcelBuffer(
     groups: JEBON_ORDER_GROUPS,
     rows: buildJebonOrderExcelRows(items),
     centerKeys: JEBON_ORDER_CENTER_KEYS,
-    wideKeys: new Set([
-      '배송지',
-      '추가제작변수',
-      '프로젝트명',
-    ]),
+    wideKeys: new Set(['배송지', '프로젝트명']),
   });
 }
 
@@ -822,7 +811,6 @@ export const PRINT_ORDER_HEADERS = [
   '신청수량',
   '인쇄 제작 문구1',
   '인쇄 제작 문구2',
-  '추가제작변수',
   '수령인 성명',
   '수령인 연락처',
   '배송지',
@@ -841,7 +829,6 @@ const PRINT_ORDER_GROUPS: OrderExcelGroup<PrintOrderHeader>[] = [
       '신청수량',
       '인쇄 제작 문구1',
       '인쇄 제작 문구2',
-      '추가제작변수',
     ],
     ...ORDER_EXCEL_CONTENT_COLORS,
   },
@@ -864,7 +851,7 @@ const PRINT_ORDER_CENTER_KEYS = new Set<PrintOrderHeader>(
 );
 
 /**
- * 외주 발주용 PRINT 엑셀 행 — 관리번호·신청일 제외, 선택물품/규격 분리
+ * 외주 발주용 PRINT 엑셀 행 — 관리번호·신청일·추가제작변수 제외, 선택물품/규격 분리
  */
 export function buildPrintOrderExcelRow(
   item: ProductionExcelSourceRow,
@@ -879,7 +866,6 @@ export function buildPrintOrderExcelRow(
     신청수량: formatPrintOrderQuantity(item),
     '인쇄 제작 문구1': dash(opts.printItemDetails),
     '인쇄 제작 문구2': dash(opts.printDeliveryDetails),
-    추가제작변수: dash(formatCustomRequests(opts.customRequests)),
     '수령인 성명': dash(opts.receiverName),
     '수령인 연락처': dash(opts.receiverPhone),
     배송지: dash(buildShippingCombined(opts)),
@@ -911,7 +897,7 @@ export async function writePrintOrderExcelBuffer(
     groups: PRINT_ORDER_GROUPS,
     rows: buildPrintOrderExcelRows(items),
     centerKeys: PRINT_ORDER_CENTER_KEYS,
-    wideKeys: new Set(['배송지', '추가제작변수', '인쇄 제작 문구1', '인쇄 제작 문구2', '선택물품 정보']),
+    wideKeys: new Set(['배송지', '인쇄 제작 문구1', '인쇄 제작 문구2', '선택물품 정보']),
   });
 }
 
@@ -1235,13 +1221,34 @@ const ARCHIVE_SELECTED_LIST_CENTER_KEYS = new Set<ArchiveSelectedListHeader>(
 
 /** 대조완료 보관함 선택 목록 — 발주서·이력과 같은 그룹행·3톤 스타일 */
 export async function writeArchiveSelectedExcelBuffer(
-  rows: Array<Record<ArchiveSelectedListHeader, string | number>>
+  rows: Array<Record<ArchiveSelectedListHeader, string | number>>,
+  options?: {
+    includeOrderManager?: boolean;
+    /** false면 관리번호·신청자 열 제외 (사무용품 부서 보관함 묶음 리스트용) */
+    includeManageNoAndApplicant?: boolean;
+  }
 ): Promise<ArrayBuffer> {
+  const includeOrderManager = options?.includeOrderManager !== false;
+  const includeManageNoAndApplicant = options?.includeManageNoAndApplicant !== false;
+  const omit = new Set<ArchiveSelectedListHeader>();
+  if (!includeOrderManager) omit.add('발주담당자');
+  if (!includeManageNoAndApplicant) {
+    omit.add('관리번호');
+    omit.add('신청자');
+  }
+  const headers = ARCHIVE_SELECTED_LIST_HEADERS.filter((h) => !omit.has(h));
+  const groups = ARCHIVE_SELECTED_LIST_GROUPS.map((g) => ({
+    ...g,
+    keys: g.keys.filter((k) => !omit.has(k)),
+  })).filter((g) => g.keys.length > 0);
+  const centerKeys = new Set(
+    [...ARCHIVE_SELECTED_LIST_CENTER_KEYS].filter((h) => !omit.has(h))
+  );
   return writeGroupedOrderExcelBuffer({
     sheetName: '선택묶음',
-    headers: ARCHIVE_SELECTED_LIST_HEADERS,
-    groups: ARCHIVE_SELECTED_LIST_GROUPS,
+    headers,
+    groups,
     rows,
-    centerKeys: ARCHIVE_SELECTED_LIST_CENTER_KEYS,
+    centerKeys,
   });
 }

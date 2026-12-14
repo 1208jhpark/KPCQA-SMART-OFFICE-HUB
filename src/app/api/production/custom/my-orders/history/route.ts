@@ -13,6 +13,10 @@ export const dynamic = 'force-dynamic';
 const READ_PATHS = [
   '/production/custom/my-orders/request',
   '/production/custom/my-orders/history',
+  '/production/custom/dept-master/apply',
+  '/production/custom/sign/apply',
+  '/production/custom/bind/apply',
+  '/production/custom/print/apply',
 ];
 
 /** [GET] 신청 이력 — 메뉴 Access (본인 / 부서 스코프) */

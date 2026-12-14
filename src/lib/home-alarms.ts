@@ -13,7 +13,12 @@ import { isGlobalMgmtOrgMember } from '@/utils/orgUnits';
 import { SNOOZABLE_ALARM_IDS } from '@/lib/alarm-snooze';
 import { SUPPLY_REQUEST_PENDING_STATUSES } from '@/utils/supplyRequestStatus';
 import { hashSurveyParticipantEmail } from '@/lib/survey-anonymous-hash';
-import { isCustomerDirectShip } from '@/lib/production-shipping';
+import {
+  PRODUCTION_LINE_IDS,
+  PRODUCTION_LINE_CATEGORY,
+  PRODUCTION_LINE_LABEL,
+  productionLinePath,
+} from '@/lib/production-line';
 
 export type HomeAlarm = {
   id: string;
@@ -425,32 +430,7 @@ export async function buildHomeAlarms(user: SessionUser): Promise<HomeAlarm[]> {
       }
     })(),
     (async () => {
-      if (!special('/production/custom/dept-master/order') || scopeIds.size === 0) return;
-      const names = units
-        .filter((u) => scopeIds.has(u.id))
-        .map((u) => String(u.unit_name || '').trim())
-        .filter(Boolean);
-      const rows = await prisma.productionRequest.findMany({
-        where: {
-          status: 'PENDING',
-          isArchived: false,
-          OR: [
-            { unitId: { in: [...scopeIds] } },
-            ...(names.length ? [{ unitId: null, deptName: { in: names } }] : []),
-          ],
-        },
-        select: { createdAt: true },
-      });
-      pushAlarm(alarms, {
-        id: 'prod-new',
-        label: '[제작물] 신규 신청 대기',
-        count: rows.length,
-        href: '/production/custom/dept-master/order',
-        at: maxAt(...rows.map((r) => r.createdAt)),
-      });
-    })(),
-    (async () => {
-      if (!special('/production/custom/dept-master/settlement')) return;
+      // 마스터가 분류별 명세 게시/메모 → 해당 라인 settlement Special만 수신
       const dir = path.join(process.cwd(), 'public', 'uploads', 'production-statement');
       const [meta, publish, confirms] = await Promise.all([
         readJsonFile(path.join(dir, 'meta.json')),
@@ -458,32 +438,50 @@ export async function buildHomeAlarms(user: SessionUser): Promise<HomeAlarm[]> {
         readJsonFile(path.join(dir, 'confirm-requests.json')),
       ]);
       const files = Array.isArray(meta) ? meta : Array.isArray(meta?.files) ? meta.files : [];
-      const published = publish && typeof publish === 'object' ? publish : {};
-      let fileCount = 0;
-      let fileAt = 0;
-      for (const [category, row] of Object.entries(published as Record<string, any>)) {
-        if (row?.published !== true) continue;
-        const catFiles = files.filter((f: any) => String(f?.category || '') === category);
-        fileCount += catFiles.length;
-        fileAt = maxAt(fileAt, row?.updatedAt, ...catFiles.map((f: any) => f?.uploadedAt));
+      const published =
+        publish && typeof publish === 'object' && !Array.isArray(publish)
+          ? (publish as Record<string, any>)
+          : {};
+      const confirmStore =
+        confirms && typeof confirms === 'object' && !Array.isArray(confirms)
+          ? (confirms as Record<string, any>)
+          : {};
+
+      for (const line of PRODUCTION_LINE_IDS) {
+        const category = PRODUCTION_LINE_CATEGORY[line];
+        if (!category) continue;
+        const settlementPath = productionLinePath(line, 'settlement');
+        if (!special(settlementPath)) continue;
+
+        const lineLabel = PRODUCTION_LINE_LABEL[line];
+        const pubRow = published[category];
+        if (pubRow?.published === true) {
+          const catFiles = files.filter(
+            (f: any) => String(f?.category || '').trim().toUpperCase() === category
+          );
+          pushAlarm(alarms, {
+            id: `prod-statement-${category}`,
+            label: `[제작물] 명세서 대조 요청 (${lineLabel})`,
+            count: catFiles.length,
+            href: settlementPath,
+            at: maxAt(
+              pubRow?.updatedAt,
+              ...catFiles.map((f: any) => f?.uploadedAt)
+            ),
+          });
+        }
+
+        const memoRow = confirmStore[category];
+        if (memoRow && String(memoRow?.memo || '').trim()) {
+          pushAlarm(alarms, {
+            id: `prod-statement-memo-${category}`,
+            label: `[제작물] 관리자 메모 확인 요청 (${lineLabel})`,
+            count: 1,
+            href: settlementPath,
+            at: maxAt(memoRow?.updatedAt, memoRow?.requestedAt),
+          });
+        }
       }
-      pushAlarm(alarms, {
-        id: 'prod-statement',
-        label: '[제작물] 명세서 대조 요청',
-        count: fileCount,
-        href: '/production/custom/dept-master/settlement',
-        at: fileAt,
-      });
-      const memoRows = Object.values((confirms && typeof confirms === 'object' ? confirms : {}) as Record<string, any>).filter(
-        (row) => String(row?.memo || '').trim()
-      );
-      pushAlarm(alarms, {
-        id: 'prod-statement-memo',
-        label: '[제작물] 관리자 메모 확인 요청',
-        count: memoRows.length,
-        href: '/production/custom/dept-master/settlement',
-        at: maxAt(...memoRows.map((row: any) => row?.updatedAt || row?.requestedAt)),
-      });
     })(),
     (async () => {
       const mainSpecial = special('/equipment/main');
@@ -801,32 +799,6 @@ export async function buildHomeAlarms(user: SessionUser): Promise<HomeAlarm[]> {
           at: toAt(r.proofConfirmedAt),
         });
       }
-    })(),
-    (async () => {
-      // my-orders/history 「물품수령완료」(VERIFIED) · 명세대조 이동 전
-      // 고객사 직발송(발주확정 시 완료)은 수령 대기 알람 제외
-      const rows = await prisma.productionRequest.findMany({
-        where: {
-          isArchived: false,
-          status: 'VERIFIED',
-          userEmail: { equals: email, mode: 'insensitive' },
-        },
-        select: { updatedAt: true, createdAt: true, category: true, options: true },
-      });
-      const hqReceiveRows = rows.filter(
-        (r) =>
-          !isCustomerDirectShip({
-            category: r.category,
-            options: (r.options as Record<string, unknown> | null) || null,
-          })
-      );
-      pushAlarm(alarms, {
-        id: 'prod-receive',
-        label: '[제작물] 물품 수령 대기',
-        count: hqReceiveRows.length,
-        href: '/production/custom/my-orders/history',
-        at: maxAt(...hqReceiveRows.map((r) => maxAt(r.updatedAt, r.createdAt))),
-      });
     })(),
     (async () => {
       const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);

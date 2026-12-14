@@ -1,5 +1,11 @@
 /**
- * 부서 전체 이력 — GET 목록은 발주 대장(order)과 동일 스코프·응답.
+ * 부서 전체 이력 — 스코프는 발주 대장과 동일하되,
+ * 정산완료 보관함 이관(isArchived) 후에도 apply에서 만든 건이 남습니다.
  * 쓰기는 order API를 사용합니다.
  */
-export { dynamic, GET } from '../order/route';
+export { dynamic } from '../order/route';
+import { getDeptMasterRequestList } from '../order/route';
+
+export async function GET() {
+  return getDeptMasterRequestList({ includeArchived: true, leaf: 'history' });
+}

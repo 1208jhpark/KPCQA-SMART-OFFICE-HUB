@@ -6,14 +6,15 @@ import {
   authorizeAnyMenuPaths,
   authErrorToResponse,
 } from '@/lib/server-auth-guard';
+import { productionDeptFamilyPaths } from '@/lib/production-line';
 
 export const dynamic = 'force-dynamic';
 
 const MASTER_PATH = '/production/custom/admin/dashboard';
 const READ_PATHS = [
   '/production/custom/admin/dashboard',
-  '/production/custom/dept-master/settlement',
-  '/production/custom/dept-master/archive',
+  ...productionDeptFamilyPaths('settlement'),
+  ...productionDeptFamilyPaths('archive'),
   '/production/custom/admin/archive',
 ];
 

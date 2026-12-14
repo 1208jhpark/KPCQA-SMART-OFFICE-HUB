@@ -3,7 +3,6 @@ import { Prisma } from '@prisma/client';
 import prisma from '@/lib/prisma';
 import { getKSTDateString } from '@/utils/dateUtils';
 import {
-  authorizeApi,
   authorizeAnyMenuPaths,
   authErrorToResponse,
 } from '@/lib/server-auth-guard';
@@ -18,20 +17,25 @@ import {
   assertProductionRowInDeptScope,
   buildProductionDeptScopeWhere,
   isProductionScopeEmpty,
+  PRODUCTION_NO_UNIT_MESSAGE,
+  resolveProductionDeptScopeFromAuth,
   withProductionDeptDisplayNames,
+  type ProductionDeptScope,
 } from '@/lib/production-dept-scope';
 import { productionStatusChangedStamp } from '@/lib/production-status';
+import {
+  isProductionCategoryAllowed,
+  productionCategoryWhere,
+  productionDeptFamilyPaths,
+  productionInspectionPathForCategory,
+  resolveAccessibleProductionCategories,
+  type ProductionLineLeaf,
+} from '@/lib/production-line';
 
 export const dynamic = 'force-dynamic';
 
-const MENU_PATH = '/production/custom/dept-master/order';
-const READ_PATHS = [
-  '/production/custom/dept-master/order',
-  '/production/custom/dept-master/history',
-  '/production/custom/dept-master/inspection',
-  '/production/custom/dept-master/settlement',
-  '/production/custom/dept-master/archive',
-];
+const ORDER_WRITE_PATHS = productionDeptFamilyPaths('order');
+const READ_PATHS = productionDeptFamilyPaths();
 
 function asOptionsRecord(value: unknown): Record<string, unknown> {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
@@ -114,114 +118,43 @@ async function applyBatchShippingToBatch(
   }
 }
 
-type ScopeUnit = { id: string; unit_name: string };
-
-function resolveScopeFromUnits(
-  myUnit: { id: string; unit_name: string },
-  allUnits: Array<{ id: string; unit_name: string; parent_id: string | null }>,
-  viewScopeRaw: string
-): { myUnit: ScopeUnit; scopeUnits: ScopeUnit[]; scopeNames: string[]; viewScope: string } {
-  const viewScope = String(viewScopeRaw || 'DEPT').toUpperCase();
-  const scopeUnits: ScopeUnit[] = [];
-  const seen = new Set<string>();
-
-  const push = (u: { id: string; unit_name: string } | null | undefined) => {
-    if (!u?.id || !u.unit_name || seen.has(u.id)) return;
-    seen.add(u.id);
-    scopeUnits.push({ id: u.id, unit_name: u.unit_name });
-  };
-
-  push({ id: myUnit.id, unit_name: myUnit.unit_name });
-
-  if (viewScope === 'DEPT') {
-    allUnits
-      .filter((u) => u.parent_id === myUnit.id)
-      .sort((a, b) => a.unit_name.localeCompare(b.unit_name, 'ko'))
-      .forEach((c) => push(c));
-  } else if (viewScope === 'TOTAL') {
-    const children: ScopeUnit[] = [];
-    const walk = (parentId: string) => {
-      allUnits
-        .filter((u) => u.parent_id === parentId)
-        .forEach((c) => {
-          children.push({ id: c.id, unit_name: c.unit_name });
-          walk(c.id);
-        });
-    };
-    walk(myUnit.id);
-    children
-      .sort((a, b) => a.unit_name.localeCompare(b.unit_name, 'ko'))
-      .forEach((c) => push(c));
-  }
-
-  return {
-    myUnit: { id: myUnit.id, unit_name: myUnit.unit_name },
-    scopeUnits,
-    scopeNames: scopeUnits.map((u) => u.unit_name),
-    viewScope,
-  };
-}
-
-function buildOrderScope(auth: {
-  user: { unit?: { id: string; unit_name: string } | null };
-  unitsList?: unknown[];
-  permission: { viewScope?: string; editScope?: string; myRole?: string; isMaster?: boolean };
-}) {
-  const myUnit = auth.user.unit;
-  if (!myUnit?.id || !myUnit.unit_name) return null;
-
-  const allUnits = (auth.unitsList || []).map((u: any) => ({
-    id: u.id as string,
-    unit_name: u.unit_name as string,
-    parent_id: (u.parent_id ?? null) as string | null,
-  }));
-
-  // 쓰기: editScope 우선, 없으면 viewScope (LV_1/Master TOTAL 포함)
-  const scopeKey =
-    auth.permission.isMaster || auth.permission.myRole === 'LV_1'
-      ? 'TOTAL'
-      : String(auth.permission.editScope || auth.permission.viewScope || 'DEPT');
-
-  return resolveScopeFromUnits(
-    { id: myUnit.id, unit_name: myUnit.unit_name },
-    allUnits,
-    scopeKey
-  );
+function buildOrderScope(auth: Parameters<typeof resolveProductionDeptScopeFromAuth>[0]) {
+  return resolveProductionDeptScopeFromAuth(auth, 'write');
 }
 
 function assertRowInDeptScope(
-  scope: ReturnType<typeof resolveScopeFromUnits> | null,
+  scope: ProductionDeptScope | null,
   row: { unitId?: string | null; deptName?: string | null }
 ) {
   return assertProductionRowInDeptScope(scope, row);
 }
 
-/** [GET] 연계 조직 제작 신청 내역 — apply/history DEPT 스코프와 동일 데이터 */
-export async function GET() {
+/**
+ * 부서 스코프 제작 신청 목록.
+ * - 발주 대장: includeArchived=false (진행 중만)
+ * - 부서 전체 이력: includeArchived=true (정산보관 이관 후에도 유지)
+ */
+export async function getDeptMasterRequestList(options?: {
+  includeArchived?: boolean;
+  leaf?: ProductionLineLeaf;
+}) {
+  const includeArchived = options?.includeArchived === true;
+  const leaf: ProductionLineLeaf =
+    options?.leaf || (includeArchived ? 'history' : 'order');
   try {
     const auth = await authorizeAnyMenuPaths(READ_PATHS);
+    const allowedCategories = resolveAccessibleProductionCategories(auth, leaf);
 
-    const myUnit = auth.user.unit;
-    if (!myUnit?.id || !myUnit.unit_name) {
-      return NextResponse.json(
-        { error: '부서 정보가 등록되지 않은 사용자입니다.' },
-        { status: 403 }
-      );
+    const scope = resolveProductionDeptScopeFromAuth(auth, 'view');
+    if (!scope) {
+      return NextResponse.json({ error: PRODUCTION_NO_UNIT_MESSAGE }, { status: 403 });
     }
 
-    const allUnits = (auth.unitsList || []).map((u: any) => ({
-      id: u.id as string,
-      unit_name: u.unit_name as string,
-      parent_id: (u.parent_id ?? null) as string | null,
-    }));
-
-    const scope = resolveScopeFromUnits(
-      { id: myUnit.id, unit_name: myUnit.unit_name },
-      allUnits,
-      auth.permission.viewScope
-    );
-
-    if (scope.viewScope === 'NONE' || isProductionScopeEmpty(scope)) {
+    if (
+      scope.viewScope === 'NONE' ||
+      isProductionScopeEmpty(scope) ||
+      (Array.isArray(allowedCategories) && allowedCategories.length === 0)
+    ) {
       return NextResponse.json({
         requests: [],
         scopeUnits: scope.scopeUnits,
@@ -232,9 +165,14 @@ export async function GET() {
     }
 
     const scopeWhere = buildProductionDeptScopeWhere(scope);
+    const categoryWhere = productionCategoryWhere(allowedCategories);
     const requests = await prisma.productionRequest.findMany({
       where: {
-        AND: [{ isArchived: false }, ...(scopeWhere ? [scopeWhere] : [])],
+        AND: [
+          ...(includeArchived ? [] : [{ isArchived: false }]),
+          ...(scopeWhere ? [scopeWhere] : []),
+          ...(categoryWhere ? [categoryWhere] : []),
+        ],
       },
       orderBy: { createdAt: 'desc' },
     });
@@ -249,15 +187,26 @@ export async function GET() {
   } catch (error) {
     const authRes = authErrorToResponse(error);
     if (authRes.status !== 500) return authRes;
-    console.error('[production/dept-master/order GET]', error);
+    console.error(
+      `[production/dept-master/${includeArchived ? 'history' : 'order'} GET]`,
+      error
+    );
     return NextResponse.json({ error: '부서 제작 신청 내역 조회 실패' }, { status: 500 });
   }
+}
+
+/** [GET] 발주 대장 — 보관 이관 전 진행 건만 */
+export async function GET() {
+  return getDeptMasterRequestList({ includeArchived: false });
 }
 
 /** [POST] 선택 건 묶음 발주 — ACCEPTED(발주대기) → ORDERED + batchId → inspection */
 export async function POST(req: Request) {
   try {
-    const auth = await authorizeApi(MENU_PATH);
+    const auth = await authorizeAnyMenuPaths(ORDER_WRITE_PATHS, {
+      requireEditor: true,
+    });
+    const allowedCategories = resolveAccessibleProductionCategories(auth, 'order');
     const body = await req.json();
     const requestIds = Array.isArray(body.requestIds)
       ? body.requestIds.map((id: unknown) => String(id || '').trim()).filter(Boolean)
@@ -271,7 +220,13 @@ export async function POST(req: Request) {
     const scope = buildOrderScope(auth);
     if (!scope || isProductionScopeEmpty(scope)) {
       return NextResponse.json(
-        { message: '부서 스코프가 없어 발주할 수 없습니다.' },
+        { message: PRODUCTION_NO_UNIT_MESSAGE },
+        { status: 403 }
+      );
+    }
+    if (Array.isArray(allowedCategories) && allowedCategories.length === 0) {
+      return NextResponse.json(
+        { message: '해당 제작 라인 발주 권한이 없습니다.' },
         { status: 403 }
       );
     }
@@ -302,12 +257,14 @@ export async function POST(req: Request) {
     const deptName = myUnit?.unit_name || '부서';
 
     const scopeWhere = buildProductionDeptScopeWhere(scope);
+    const categoryWhere = productionCategoryWhere(allowedCategories);
     const acceptedRows = await prisma.productionRequest.findMany({
       where: {
         AND: [
           { id: { in: requestIds } },
           { status: 'ACCEPTED' },
           ...(scopeWhere ? [scopeWhere] : []),
+          ...(categoryWhere ? [categoryWhere] : []),
         ],
       },
     });
@@ -316,7 +273,7 @@ export async function POST(req: Request) {
       return NextResponse.json(
         {
           message:
-            '발주대기(접수완료) 상태이면서 담당 부서 범위 안인 건만 묶음 발주할 수 있습니다. 먼저 접수 처리해 주세요.',
+            '발주대기(접수완료) 상태이면서 담당 부서·제작 라인 범위 안인 건만 묶음 발주할 수 있습니다. 먼저 접수 처리해 주세요.',
         },
         { status: 400 }
       );
@@ -356,10 +313,11 @@ export async function POST(req: Request) {
           .filter((cat) => inspectionCategories.has(cat))
       )
     );
-    const inspectionPath = '/production/custom/dept-master/inspection';
+    const primaryCat = orderedCats[0] || null;
+    const inspectionPath = productionInspectionPathForCategory(primaryCat);
     const redirectTo =
-      orderedCats.length > 0
-        ? `${inspectionPath}?category=${encodeURIComponent(orderedCats[0])}`
+      primaryCat != null
+        ? `${inspectionPath}?category=${encodeURIComponent(primaryCat)}`
         : inspectionPath;
 
     return NextResponse.json({
@@ -380,7 +338,10 @@ export async function POST(req: Request) {
 /** [PATCH] 접수 / 반려 / 원문 수정(대기중·발주대기) */
 export async function PATCH(req: Request) {
   try {
-    const auth = await authorizeApi(MENU_PATH);
+    const auth = await authorizeAnyMenuPaths(ORDER_WRITE_PATHS, {
+      requireEditor: true,
+    });
+    const allowedCategories = resolveAccessibleProductionCategories(auth, 'order');
     const body = await req.json().catch(() => ({}));
     const id = String(body.id || '').trim();
     const action = String(body.action || '').trim().toLowerCase();
@@ -392,7 +353,7 @@ export async function PATCH(req: Request) {
     const scope = buildOrderScope(auth);
     if (!scope || isProductionScopeEmpty(scope)) {
       return NextResponse.json(
-        { message: '부서 스코프가 없어 처리할 수 없습니다.' },
+        { message: PRODUCTION_NO_UNIT_MESSAGE },
         { status: 403 }
       );
     }
@@ -404,6 +365,12 @@ export async function PATCH(req: Request) {
     if (!assertRowInDeptScope(scope, row)) {
       return NextResponse.json(
         { message: '담당 부서 범위 밖의 신청 건입니다.' },
+        { status: 403 }
+      );
+    }
+    if (!isProductionCategoryAllowed(allowedCategories, row.category)) {
+      return NextResponse.json(
+        { message: '해당 제작 라인 권한이 없는 신청 건입니다.' },
         { status: 403 }
       );
     }
@@ -453,7 +420,7 @@ export async function PATCH(req: Request) {
 
     if (row.status !== 'PENDING') {
       return NextResponse.json(
-        { message: '접수대기(미접수) 상태인 건만 접수확정·신청반려할 수 있습니다.' },
+        { message: '접수대기(미접수) 상태인 건만 접수확정·신청반려·신청취소할 수 있습니다.' },
         { status: 400 }
       );
     }
@@ -465,6 +432,30 @@ export async function PATCH(req: Request) {
       });
       return NextResponse.json({
         message: '묶음발주대기로 이동했습니다.',
+        data: updated,
+      });
+    }
+
+    /** 사무용품(dept-master) 등 — 사유 없이 신청 취소 → 목록에서 제외 */
+    if (action === 'cancel') {
+      const prevOpts =
+        row.options && typeof row.options === 'object' && !Array.isArray(row.options)
+          ? (row.options as Record<string, unknown>)
+          : {};
+      const updated = await prisma.productionRequest.update({
+        where: { id },
+        data: {
+          status: 'CANCELLED',
+          ...productionStatusChangedStamp(),
+          options: {
+            ...prevOpts,
+            cancelledAt: getKSTDateString(),
+            cancelledByDept: true,
+          },
+        },
+      });
+      return NextResponse.json({
+        message: '신청취소 처리했습니다.',
         data: updated,
       });
     }

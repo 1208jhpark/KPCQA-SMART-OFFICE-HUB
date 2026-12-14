@@ -5,8 +5,8 @@ import Link from 'next/link';
 import { checkMenuPermission } from '@/lib/permission-utils';
 import { resolveEntryHref } from '@/lib/resolve-entry-href';
 
-type HubKey = 'my-orders' | 'dept-master' | 'clients' | 'admin';
-type Theme = 'indigo' | 'amber' | 'teal' | 'slate';
+type HubKey = 'dept-master' | 'sign' | 'bind' | 'print' | 'admin';
+type Theme = 'indigo' | 'amber' | 'teal' | 'slate' | 'rose' | 'violet' | 'sky';
 
 type HubLink = {
   href: string;
@@ -30,76 +30,101 @@ type HubDef = {
   links?: HubLink[];
 };
 
-const MY_ORDERS_REQUEST = '/production/custom/my-orders/request';
-const MY_ORDERS_HISTORY = '/production/custom/my-orders/history';
-const DEPT_MASTER_ORDER = '/production/custom/dept-master/order';
+const DEPT_MASTER_APPLY = '/production/custom/dept-master/apply';
 const DEPT_MASTER_HISTORY = '/production/custom/dept-master/history';
+const SIGN_APPLY = '/production/custom/sign/apply';
+const SIGN_HISTORY = '/production/custom/sign/history';
+const BIND_APPLY = '/production/custom/bind/apply';
+const BIND_HISTORY = '/production/custom/bind/history';
+const PRINT_APPLY = '/production/custom/print/apply';
+const PRINT_HISTORY = '/production/custom/print/history';
 
 const ADMIN_DASHBOARD = '/production/custom/admin/dashboard';
 
-/** 일상 업무 카드 (상단) */
-const MAIN_HUBS: HubDef[] = [
-  {
-    key: 'my-orders',
-    path: '/production/custom/my-orders',
-    titleEn: 'My Orders',
-    theme: 'indigo',
-    fallbackTitle: '나의 신청',
-    fallbackIcon: '📋',
-    fallbackDesc: '맞춤 제작물 신규 신청과 나의 진행·수령 이력을 확인합니다.',
-    buttonLabel: '나의 신청으로 →',
-    defaultEntry: MY_ORDERS_REQUEST,
+function lineHub(
+  key: HubKey,
+  path: string,
+  titleEn: string,
+  theme: Theme,
+  fallbackTitle: string,
+  fallbackIcon: string,
+  fallbackDesc: string,
+  applyHref: string,
+  historyHref: string
+): HubDef {
+  return {
+    key,
+    path,
+    titleEn,
+    theme,
+    fallbackTitle,
+    fallbackIcon,
+    fallbackDesc,
+    buttonLabel: `${fallbackTitle}로 →`,
+    defaultEntry: applyHref,
     links: [
       {
-        href: MY_ORDERS_REQUEST,
-        accessPath: MY_ORDERS_REQUEST,
-        label: '신규 신청 →',
-        primary: true,
-      },
-      {
-        href: MY_ORDERS_HISTORY,
-        accessPath: MY_ORDERS_HISTORY,
-        label: '나의 이력 →',
-        primary: false,
-      },
-    ],
-  },
-  {
-    key: 'dept-master',
-    path: '/production/custom/dept-master',
-    titleEn: 'Dept Master',
-    theme: 'amber',
-    fallbackTitle: '부서 마스터',
-    fallbackIcon: '🏢',
-    fallbackDesc: '부서 발주 대장·수령검수·명세서 정산을 관리합니다.',
-    buttonLabel: '부서 마스터로 →',
-    defaultEntry: DEPT_MASTER_ORDER,
-    links: [
-      {
-        href: DEPT_MASTER_ORDER,
-        accessPath: DEPT_MASTER_ORDER,
+        href: applyHref,
+        accessPath: applyHref,
         label: '발주 대장 →',
         primary: true,
       },
       {
-        href: DEPT_MASTER_HISTORY,
-        accessPath: DEPT_MASTER_HISTORY,
+        href: historyHref,
+        accessPath: historyHref,
         label: '부서 전체 이력 →',
         primary: false,
       },
     ],
-  },
-  {
-    key: 'clients',
-    path: '/production/custom/clients',
-    titleEn: 'Client Address',
-    theme: 'teal',
-    fallbackTitle: '고객사 주소',
-    fallbackIcon: '📍',
-    fallbackDesc: '제작물 발송·명함 등에 쓰는 고객사 주소를 관리합니다.',
-    buttonLabel: '주소 관리로 →',
-    defaultEntry: '/production/custom/clients',
-  },
+  };
+}
+
+/** 일상 업무 카드 (상단) — 라인별 부서 허브 */
+const MAIN_HUBS: HubDef[] = [
+  lineHub(
+    'dept-master',
+    '/production/custom/dept-master',
+    'Office Supplies',
+    'amber',
+    '사무용품',
+    '📎',
+    '사무용품 발주 대장·수령검수·명세서 정산을 관리합니다.',
+    DEPT_MASTER_APPLY,
+    DEPT_MASTER_HISTORY
+  ),
+  lineHub(
+    'sign',
+    '/production/custom/sign',
+    'Sign / Plate',
+    'rose',
+    '현판/명판/상패',
+    '📛',
+    '현판·명판·상패 발주 대장·수령검수·명세서 정산을 관리합니다.',
+    SIGN_APPLY,
+    SIGN_HISTORY
+  ),
+  lineHub(
+    'bind',
+    '/production/custom/bind',
+    'Bookbinding',
+    'violet',
+    '제본',
+    '📚',
+    '제본 발주 대장·수령검수·명세서 정산을 관리합니다.',
+    BIND_APPLY,
+    BIND_HISTORY
+  ),
+  lineHub(
+    'print',
+    '/production/custom/print',
+    'Print Items',
+    'sky',
+    '기타 제작물',
+    '📜',
+    '기타 제작물 발주 대장·수령검수·명세서 정산을 관리합니다.',
+    PRINT_APPLY,
+    PRINT_HISTORY
+  ),
 ];
 
 /** Access 있는 사용자만 — 하단 길쭉한 마스터 카드 */
@@ -268,14 +293,13 @@ export default function ProductionDashboardHub() {
             제작 대시보드
           </h1>
           <p className="mt-3 text-sm font-medium text-slate-400 max-w-2xl leading-relaxed">
-            나의 신청 · 부서 마스터 · 고객사 주소로 바로 이동합니다.
+            사무용품 · 현판 · 제본 · 기타제작 라인으로 바로 이동합니다.
           </p>
         </div>
       </div>
 
       <div className="max-w-[1600px] mx-auto px-4 md:px-6 -mt-16 relative z-10">
-        {/* 상단 3카드 총너비(22rem×3 + gap-5×2)와 마스터 카드 폭 정렬 */}
-        <div className="mx-auto w-full max-w-[68.5rem] space-y-5">
+        <div className="mx-auto w-full max-w-[92rem] space-y-5">
           {loading ? (
             <div className="bg-white rounded-[1.75rem] border border-slate-200 p-16 text-center text-slate-400 text-sm font-medium shadow-sm">
               메뉴를 불러오는 중…
@@ -361,6 +385,21 @@ const THEME: Record<
     iconBg: 'bg-slate-100 text-slate-600',
     btn: 'bg-slate-700 hover:bg-slate-800 shadow-slate-700/20 text-white',
     badge: 'bg-slate-200 text-slate-700',
+  },
+  rose: {
+    iconBg: 'bg-rose-50 text-rose-600',
+    btn: 'bg-rose-600 hover:bg-rose-700 shadow-rose-600/20 text-white',
+    badge: 'bg-rose-100 text-rose-700',
+  },
+  violet: {
+    iconBg: 'bg-violet-50 text-violet-600',
+    btn: 'bg-violet-600 hover:bg-violet-700 shadow-violet-600/20 text-white',
+    badge: 'bg-violet-100 text-violet-700',
+  },
+  sky: {
+    iconBg: 'bg-sky-50 text-sky-600',
+    btn: 'bg-sky-600 hover:bg-sky-700 shadow-sky-600/20 text-white',
+    badge: 'bg-sky-100 text-sky-700',
   },
 };
 

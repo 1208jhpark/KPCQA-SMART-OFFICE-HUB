@@ -72,20 +72,27 @@ export type ProductionStatusLabelVariant = 'ops' | 'applicant' | 'deptQueue';
  * PENDING → 접수대기 | 신청대기
  * ACCEPTED → 발주대기 | 묶음신청대기
  * ORDERED(미발주확정, 검수 탭) → 발주대기
- * ORDERED(발주확정) → 발주완료 | 신청자 이력: 발주전송
+ * ORDERED(발주확정) → 발주완료 | 신청자 이력: 발주전송(사무용품=물품수령대기)
  * VERIFIED(고객사 직발송) → 발주전송(고객사직발송) | 발주완료(고객사직발송)
  * VERIFIED(인증원 수령) → 물품수령완료 | 수령완료
+ * VERIFIED(사무용품·명세대조 이관) → 신청자 이력: 명세대조대기
+ * VERIFIED(사무용품·마스터 완료처리) → 신청자 이력: 완료
  */
 export function productionStatusLabel(
   status: string,
   options?: Record<string, unknown> | null,
   variant: ProductionStatusLabelVariant = 'ops',
-  category?: string
+  category?: string,
+  isArchived?: boolean
 ): string {
   const pendingLabel =
     variant === 'deptQueue' || variant === 'applicant' ? '신청대기' : '접수대기';
   const waitOrderLabel =
     variant === 'deptQueue' || variant === 'applicant' ? '묶음신청대기' : '발주대기';
+  const isOffice = String(category || '').toUpperCase() === 'OFFICE_SUPPLIES';
+  const masterSettled =
+    Boolean(options) &&
+    (options as { masterSettledArchived?: unknown }).masterSettledArchived === true;
 
   switch (status) {
     case PRODUCTION_STATUS.PENDING:
@@ -94,7 +101,11 @@ export function productionStatusLabel(
       return waitOrderLabel;
     case PRODUCTION_STATUS.ORDERED:
       if (isVendorDispatched(options)) {
-        return variant === 'applicant' ? '발주전송' : '발주완료';
+        if (variant === 'applicant') {
+          /** 사무용품: 메일 송부완료 후 ~ 수령확정 전 */
+          return isOffice ? '물품수령대기' : '발주전송';
+        }
+        return '발주완료';
       }
       /** 개별·묶음 발주 후 검수 화면: 신청자 이력은 발주대기 */
       if (variant === 'applicant') return '발주대기';
@@ -103,7 +114,15 @@ export function productionStatusLabel(
       if (isDirectShipVerified(status, options, category)) {
         return variant === 'applicant' ? '발주전송(고객사직발송)' : '발주완료(고객사직발송)';
       }
-      return variant === 'applicant' ? '물품수령완료' : '수령완료';
+      if (variant === 'applicant') {
+        if (isOffice) {
+          if (masterSettled) return '완료';
+          if (isArchived) return '명세대조대기';
+          return '물품수령대기';
+        }
+        return '물품수령완료';
+      }
+      return '수령완료';
     case PRODUCTION_STATUS.REJECTED:
       return '반려';
     case PRODUCTION_STATUS.CANCELLED:
