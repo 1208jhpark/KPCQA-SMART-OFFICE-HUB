@@ -49,6 +49,7 @@ import {
 } from '@/lib/production-office-statement-match';
 import { downloadOfficeOrderFileBundle } from '@/lib/production-office-order-bundle';
 import {
+  DEFAULT_PROD_GROUPWARE_APPROVAL_DONE_URL,
   DEFAULT_PROD_GROUPWARE_APPROVAL_URL,
   resolveProdGroupwareApprovalUrl,
 } from '@/lib/production-groupware-approval';
@@ -591,9 +592,6 @@ export default function DeptInspectionPanel() {
     try {
       const result = await downloadOfficeOrderFileBundle(items, `${baseName}_발주파일`);
       const bits: string[] = [];
-      if (result.pdfCount > 0) {
-        bits.push(`PDF ${result.pdfCount}건 → 합본`);
-      }
       if (result.excelCount > 0) {
         bits.push(
           result.aggregated
@@ -601,10 +599,15 @@ export default function DeptInspectionPanel() {
             : `엑셀 ${result.excelCount}건 → 취합 실패(견적서 형식 확인)`
         );
       }
-      const warn = result.warnings.length ? `\n${result.warnings.join('\n')}` : '';
-      alert(`${bits.join('\n') || '발주파일을 내려받았습니다.'}${warn}`);
+      // PDF 신청 UI 숨김 — 성공 안내에도 PDF 문구 생략
+      const warn = result.warnings
+        .filter((w) => !/pdf/i.test(w))
+        .map((w) => w.replace(/PDF\/엑셀/gi, '엑셀'))
+        .filter(Boolean);
+      const warnText = warn.length ? `\n${warn.join('\n')}` : '';
+      alert(`${bits.join('\n') || '발주서를 내려받았습니다.'}${warnText}`);
     } catch (err: any) {
-      alert(err?.message || '발주파일 다운로드에 실패했습니다.');
+      alert(err?.message || '발주서 다운로드에 실패했습니다.');
     } finally {
       setFileBundleBusyId(null);
     }
@@ -1828,7 +1831,7 @@ export default function DeptInspectionPanel() {
                   </th>
                   {showGroupwareStep ? (
                     <th className="h-12 px-1 text-center border-r border-slate-300">
-                      <div className="flex flex-col items-center justify-center gap-0.5 leading-tight">
+                      <div className="flex flex-col items-center justify-center gap-1 leading-tight">
                         <span className="inline-flex items-center justify-center gap-0.5 whitespace-nowrap">
                           결재
                           <button
@@ -1844,6 +1847,15 @@ export default function DeptInspectionPanel() {
                             ⚙
                           </button>
                         </span>
+                        <a
+                          href={DEFAULT_PROD_GROUPWARE_APPROVAL_DONE_URL}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title="그룹웨어 전자결재 완료함 열기"
+                          className="h-7 box-border inline-flex items-center justify-center px-2 text-[10px] font-medium rounded-lg whitespace-nowrap transition-colors bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200"
+                        >
+                          결재완료서 바로가기 ↗
+                        </a>
                       </div>
                     </th>
                   ) : null}
@@ -1937,7 +1949,7 @@ export default function DeptInspectionPanel() {
                               kind === 'jebon' ||
                               (items.length > 0 &&
                                 items.every((i) => i.category === 'JEBON'));
-                            /** 사무문구: 신청 첨부 PDF 합본 / 엑셀은 취합 발주서 1탭만 */
+                            /** 사무문구: 취합 발주서 엑셀 1탭 (원본 파일 없으면 품목 라인) */
                             if (isOffice) {
                               const busy = fileBundleBusyId === batch.id;
                               return (
@@ -1945,7 +1957,7 @@ export default function DeptInspectionPanel() {
                                   type="button"
                                   disabled={busy}
                                   onClick={() => void handleOfficeQuoteDownload(batch)}
-                                  title="묶음 안 PDF는 합본, 엑셀은 취합 발주서 시트 1개만 받습니다."
+                                  title="묶음 견적을 취합 발주서 엑셀 1탭으로 받습니다."
                                   className={`${rowActionBtnBase} ${prepActionBtnClass}`}
                                 >
                                   {busy ? '취합 중…' : '📥 발주서 다운'}

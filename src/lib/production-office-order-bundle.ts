@@ -291,9 +291,37 @@ function fillDeptOrderQuoteSheet(ws: XLSX.WorkSheet, items: QuoteItem[]) {
   }
 }
 
+/** 원본 견적 엑셀이 없을 때 — 상세보기에 보이는 품목 라인으로 발주서 시트 생성 */
+function buildPlainOrderSheet(items: QuoteItem[]): XLSX.WorkSheet {
+  const aoa: (string | number)[][] = [
+    ['견적서'],
+    [],
+    ['번호', '코드', '제품명', '단가(원)', '수량', '합계(원)'],
+  ];
+  items.forEach((it, i) => {
+    aoa.push([i + 1, it.code, it.name, it.price, it.qty, it.sum]);
+  });
+  const productTotal = items.reduce((s, it) => s + it.sum, 0);
+  const shipping = productTotal >= FREE_SHIPPING_MIN ? 0 : SHIPPING_FEE;
+  aoa.push([]);
+  aoa.push(['', '', '배송료', '', '', shipping]);
+  aoa.push(['', '', '결제금액', '', '', productTotal + shipping]);
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!cols'] = [
+    { wch: 6 },
+    { wch: 14 },
+    { wch: 40 },
+    { wch: 12 },
+    { wch: 8 },
+    { wch: 12 },
+  ];
+  return ws;
+}
+
 function buildDeptOrderSheet(files: LoadedFile[], items: QuoteItem[]): XLSX.WorkSheet | null {
   if (items.length === 0) return null;
   for (const file of files) {
+    if (!file.bytes || file.bytes.byteLength < 8) continue;
     let wb: XLSX.WorkBook;
     try {
       wb = XLSX.read(file.bytes, {
@@ -311,7 +339,7 @@ function buildDeptOrderSheet(files: LoadedFile[], items: QuoteItem[]): XLSX.Work
     fillDeptOrderQuoteSheet(ws, items);
     return ws;
   }
-  return null;
+  return buildPlainOrderSheet(items);
 }
 
 function asOptions(value: unknown): Record<string, unknown> | undefined {
@@ -389,49 +417,112 @@ function triggerBlobDownload(blob: Blob, filename: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
+function quoteFileApiUrl(att: SuppliesQuoteAttachment): string | null {
+  const stored = String(att.storedFileName || '').trim();
+  if (stored) {
+    return `/api/production/custom/my-orders/quote-attachment?file=${encodeURIComponent(stored)}`;
+  }
+  const fromUrl = String(att.url || '')
+    .trim()
+    .match(/production-office-quote\/([^/?#]+)$/i);
+  if (fromUrl?.[1]) {
+    return `/api/production/custom/my-orders/quote-attachment?file=${encodeURIComponent(fromUrl[1])}`;
+  }
+  return null;
+}
+
 async function fetchAttachmentBytes(att: SuppliesQuoteAttachment): Promise<ArrayBuffer> {
-  const res = await fetch(att.url, { cache: 'no-store' });
-  if (!res.ok) throw new Error(`${att.fileName} 파일을 가져오지 못했습니다.`);
-  return res.arrayBuffer();
+  const urls = [att.url, quoteFileApiUrl(att)].filter(
+    (u, i, arr): u is string => Boolean(u) && arr.indexOf(u) === i
+  );
+  let lastErr = `${att.fileName} 파일을 가져오지 못했습니다.`;
+  for (const url of urls) {
+    try {
+      const res = await fetch(url, { cache: 'no-store', credentials: 'same-origin' });
+      if (!res.ok) {
+        lastErr = `${att.fileName} 파일을 가져오지 못했습니다. (${res.status})`;
+        continue;
+      }
+      const buf = await res.arrayBuffer();
+      if (buf.byteLength > 0) return buf;
+    } catch {
+      /* try next */
+    }
+  }
+  throw new Error(lastErr);
+}
+
+function itemQuoteLines(item: OfficeOrderFileSource): OfficeQuoteLine[] {
+  return getOfficeQuoteLinesFromOptions(asOptions(item.options)).filter(
+    (line) => !FOOTER_ROW.test(compactText(line.productName))
+  );
 }
 
 async function loadBatchFiles(items: OfficeOrderFileSource[]): Promise<{
   files: LoadedFile[];
   missing: number;
   other: number;
+  /** 원본 파일 대신 DB 견적 라인으로 채운 건수 */
+  fromLines: number;
 }> {
   const files: LoadedFile[] = [];
   let missing = 0;
   let other = 0;
+  let fromLines = 0;
   for (const item of items) {
+    const quoteLines = itemQuoteLines(item);
     const att = getSuppliesQuoteAttachment(item.options);
-    if (!att) {
-      missing += 1;
-      continue;
+    const userName = applicantName(item);
+
+    if (att) {
+      const kind = kindOf(att);
+      if (kind === 'other') {
+        if (quoteLines.length > 0) {
+          fromLines += 1;
+          files.push({
+            label: userName,
+            userName,
+            fileName: att.fileName || '견적라인.xlsx',
+            bytes: new ArrayBuffer(0),
+            kind: 'excel',
+            quoteLines,
+          });
+        } else {
+          other += 1;
+        }
+        continue;
+      }
+      try {
+        const bytes = await fetchAttachmentBytes(att);
+        files.push({
+          label: userName,
+          userName,
+          fileName: att.fileName,
+          bytes,
+          kind,
+          quoteLines,
+        });
+        continue;
+      } catch {
+        /* 파일 실패 시 상세보기와 같은 견적 라인으로 폴백 */
+      }
     }
-    const kind = kindOf(att);
-    if (kind === 'other') {
-      other += 1;
-      continue;
-    }
-    try {
-      const bytes = await fetchAttachmentBytes(att);
-      const userName = applicantName(item);
+
+    if (quoteLines.length > 0) {
+      fromLines += 1;
       files.push({
         label: userName,
         userName,
-        fileName: att.fileName,
-        bytes,
-        kind,
-        quoteLines: getOfficeQuoteLinesFromOptions(asOptions(item.options)).filter(
-          (line) => !FOOTER_ROW.test(compactText(line.productName))
-        ),
+        fileName: att?.fileName || '견적라인.xlsx',
+        bytes: new ArrayBuffer(0),
+        kind: 'excel',
+        quoteLines,
       });
-    } catch {
-      missing += 1;
+      continue;
     }
+    missing += 1;
   }
-  return { files, missing, other };
+  return { files, missing, other, fromLines };
 }
 
 async function mergePdfs(files: LoadedFile[]): Promise<Uint8Array> {
@@ -731,29 +822,35 @@ export type OfficeOrderBundleResult = {
   excelCount: number;
   aggregated: boolean;
   warnings: string[];
+  /** 원본 파일 없이 견적 라인으로 생성 */
+  fromLines: number;
 };
 
-/** 묶음 내 드림디포 첨부 — PDF 합본 / 엑셀은 취합 발주서 1탭만 */
+/** 묶음 내 드림디포 첨부 — 엑셀 취합 발주서(원본 파일 없으면 품목 라인으로 생성) */
 export async function downloadOfficeOrderFileBundle(
   items: OfficeOrderFileSource[],
   baseName: string
 ): Promise<OfficeOrderBundleResult> {
-  const { files, missing, other } = await loadBatchFiles(items);
+  const { files, missing, other, fromLines } = await loadBatchFiles(items);
   const warnings: string[] = [];
-  if (missing > 0) warnings.push(`첨부 없음·불러오기 실패 ${missing}건`);
-  if (other > 0) warnings.push(`PDF/엑셀이 아닌 첨부 ${other}건은 제외`);
+  if (missing > 0) warnings.push(`견적 데이터 없음 ${missing}건`);
+  if (other > 0) warnings.push(`엑셀이 아닌 첨부 ${other}건은 제외`);
+  if (fromLines > 0) {
+    warnings.push(`원본 파일 없음 → 신청 품목 ${fromLines}건으로 발주서 생성`);
+  }
 
   const pdfs = files.filter((f) => f.kind === 'pdf');
   const excels = files.filter((f) => f.kind === 'excel');
 
-  if (pdfs.length === 0 && excels.length === 0) {
+  if (excels.length === 0 && pdfs.length === 0) {
     throw new Error(
       warnings.length
-        ? `내려받을 PDF/엑셀 첨부가 없습니다. (${warnings.join(', ')})`
-        : '신청 시 첨부된 드림디포 견적서가 없습니다.'
+        ? `내려받을 엑셀 견적 데이터가 없습니다. (${warnings.join(', ')})`
+        : '신청 시 첨부된 드림디포 엑셀 견적서(또는 품목 데이터)가 없습니다.'
     );
   }
 
+  // PDF 신청 UI는 숨김 — 레거시 첨부가 있을 때만 합본 생성(안내 문구는 호출측에서 생략 가능)
   if (pdfs.length > 0) {
     const bytes = await mergePdfs(pdfs);
     const pdfBytes = new Uint8Array(bytes);
@@ -775,5 +872,11 @@ export async function downloadOfficeOrderFileBundle(
     );
   }
 
-  return { pdfCount: pdfs.length, excelCount: excels.length, aggregated, warnings };
+  return {
+    pdfCount: pdfs.length,
+    excelCount: excels.length,
+    aggregated,
+    warnings,
+    fromLines,
+  };
 }

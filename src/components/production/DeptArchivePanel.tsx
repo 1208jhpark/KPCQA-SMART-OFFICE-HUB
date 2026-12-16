@@ -4059,7 +4059,7 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                                       type="button"
                                       disabled={busy}
                                       onClick={() => void handleOfficeQuoteDownload(batch)}
-                                      title="묶음 안 PDF는 합본, 엑셀은 취합 발주서 시트 1개만 받습니다."
+                                      title="묶음 견적을 취합 발주서 엑셀 1탭으로 받습니다."
                                       className="h-7 box-border inline-flex items-center justify-center px-2.5 text-[12px] font-medium rounded-lg whitespace-nowrap transition-colors bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 disabled:opacity-60"
                                     >
                                       📥 발주서 다운

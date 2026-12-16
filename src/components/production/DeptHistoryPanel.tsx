@@ -98,7 +98,7 @@ const PROCESS_HIST_STATUS_CHIPS: {
   },
   {
     id: 'ACCEPTED',
-    label: '묶음신청대기',
+    label: '취합신청대기',
     hint: '접수 완료 · 묶음발주 대기',
     ...HIST_STATUS_CHIP_STYLE.accepted,
   },

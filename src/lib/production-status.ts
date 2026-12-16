@@ -62,16 +62,16 @@ function isDirectShipVerified(
 /**
  * 공정상태 라벨 톤
  * - ops: 검수·정산 등 운영 화면 (접수대기 / 발주대기)
- * - applicant: 나의 이력·부서 전체 이력 (신청대기 / 묶음신청대기)
- * - deptQueue: 부서 발주 대장 (신청대기 / 묶음신청대기)
+ * - applicant: 나의 이력·부서 전체 이력 (신청대기 / 취합신청대기)
+ * - deptQueue: 부서 발주 대장 (신청대기 / 취합신청대기)
  */
 export type ProductionStatusLabelVariant = 'ops' | 'applicant' | 'deptQueue';
 
 /**
  * 화면 공정상태 라벨
  * PENDING → 접수대기 | 신청대기
- * ACCEPTED → 발주대기 | 묶음신청대기
- * ORDERED(미발주확정) → 발주대기 | 묶음신청대기
+ * ACCEPTED → 발주대기 | 취합신청대기
+ * ORDERED(미발주확정) → 발주대기 | 취합신청대기
  * ORDERED(발주확정·인증원 수령) → 발주완료 | 신청자·이력: 물품수령대기
  * ORDERED(발주확정·고객사 직발송) → 발주완료 | 신청자·이력: 명세대조대기
  * VERIFIED(고객사 직발송) → 수령완료 | 신청자·이력: 명세대조대기(완료 전)
@@ -89,7 +89,7 @@ export function productionStatusLabel(
   const pendingLabel =
     variant === 'deptQueue' || variant === 'applicant' ? '신청대기' : '접수대기';
   const waitOrderLabel =
-    variant === 'deptQueue' || variant === 'applicant' ? '묶음신청대기' : '발주대기';
+    variant === 'deptQueue' || variant === 'applicant' ? '취합신청대기' : '발주대기';
   const masterSettled =
     Boolean(options) &&
     (options as { masterSettledArchived?: unknown }).masterSettledArchived === true;

@@ -403,7 +403,7 @@ export default function DeptOrderPanel() {
     setActionMenu(null);
   }, [currentPage]);
 
-  /** 묶음발주대기판 헤더 체크 — 페이지네이션 전체(필터된 ACCEPTED) 선택/해제 */
+  /** 취합발주대기판 헤더 체크 — 페이지네이션 전체(필터된 ACCEPTED) 선택/해제 */
   const toggleSelectAll = () => {
     const allIds = filteredRequests
       .filter((r) => r.status === PRODUCTION_STATUS.ACCEPTED)
@@ -424,18 +424,18 @@ export default function DeptOrderPanel() {
     setSelectedIds(next);
   };
 
-  /** 접수대기 → 묶음발주대기(ACCEPTED) 후 묶음발주대기판 화면으로 이동 */
+  /** 접수대기 → 묶음발주대기(ACCEPTED) 후 취합발주대기판 화면으로 이동 */
   const handleApprove = async (row: ProductionRequestRow) => {
     const batchCategory =
       lockedCategory ||
       (BATCH_CATEGORY_IDS.includes(row.category) ? row.category : 'OFFICE_SUPPLIES');
       const goBatchLabel =
         productionLine === 'dept-master'
-          ? '사무용품 묶음발주대기판'
+          ? '사무용품 취합발주대기판'
           : batchCategory === 'SIGN' ||
               batchCategory === 'JEBON' ||
               batchCategory === 'PRINT'
-            ? `${getCategoryLabel(batchCategory)} 묶음발주대기판`
+            ? `${getCategoryLabel(batchCategory)} 취합발주대기판`
             : `${getCategoryLabel(batchCategory)} 묶음발주대기`;
     if (
       !confirm(
@@ -927,11 +927,11 @@ export default function DeptOrderPanel() {
       ? '사무용품 신청대기판'
       : '신청대기판'
     : isOfficeLine
-      ? '사무용품 묶음발주대기판'
+      ? '사무용품 취합발주대기판'
       : activeCategory === 'SIGN' ||
           activeCategory === 'JEBON' ||
           activeCategory === 'PRINT'
-        ? `${getCategoryLabel(activeCategory)} 묶음발주대기판`
+        ? `${getCategoryLabel(activeCategory)} 취합발주대기판`
         : `${getCategoryLabel(activeCategory)} · 묶음발주대기`;
 
   return (
@@ -986,7 +986,7 @@ export default function DeptOrderPanel() {
                 </div>
                 <div className="border-t border-amber-200/80 pt-2.5 space-y-1.5">
                   <p className="font-black text-amber-900">
-                    [{isOfficeLine ? '사무용품 묶음발주대기판' : '묶음 발주 대기'}] 탭
+                    [{isOfficeLine ? '사무용품 취합발주대기판' : '묶음 발주 대기'}] 탭
                   </p>
                   <ol className="list-decimal pl-3.5 space-y-1.5">
                     <li>
@@ -1011,7 +1011,7 @@ export default function DeptOrderPanel() {
                       검수 중 상태
                     </li>
                     <li>
-                      <span className="font-black">묶음신청대기</span>: 묶음발주 대기 상태
+                      <span className="font-black">취합신청대기</span>: 취합발주 대기 상태
                     </li>
                   </ul>
                 </div>
@@ -1027,7 +1027,7 @@ export default function DeptOrderPanel() {
             role="tablist"
             aria-label={
               isOfficeLine
-                ? '사무용품 신청대기판 · 사무용품 묶음발주대기판'
+                ? '사무용품 신청대기판 · 사무용품 취합발주대기판'
                 : '신청대기판 · 묶음발주대기'
             }
           >
@@ -1059,9 +1059,9 @@ export default function DeptOrderPanel() {
               const badgeCount = acceptedTabCounts[cat.id as keyof typeof acceptedTabCounts] ?? 0;
               const tabLabel =
                 isOfficeLine && cat.id === 'OFFICE_SUPPLIES'
-                  ? '사무용품 묶음발주대기판'
+                  ? '사무용품 취합발주대기판'
                   : cat.id === 'SIGN' || cat.id === 'JEBON' || cat.id === 'PRINT'
-                    ? `${cat.label} 묶음발주대기판`
+                    ? `${cat.label} 취합발주대기판`
                     : cat.label;
               return (
                 <button
@@ -1438,7 +1438,7 @@ export default function DeptOrderPanel() {
                               <button
                                 type="button"
                                 disabled={!canAct || ordering || actionBusyId === item.id}
-                                title={'묶음발주서 대기열 이동'}
+                                title={'취합발주서 대기열 이동'}
                                 onClick={() => handleApprove(item)}
                                 className={`inline-flex items-center gap-1 px-2 py-1 text-[12px] font-medium rounded-lg transition-colors whitespace-nowrap ${
                                   canAct
@@ -1448,7 +1448,7 @@ export default function DeptOrderPanel() {
                               >
                                 <span>→</span>
                                 <span>
-                                  {actionBusyId === item.id ? '처리중' : '묶음발주서 대기열 이동'}
+                                  {actionBusyId === item.id ? '처리중' : '취합발주서 대기열 이동'}
                                 </span>
                               </button>
                             </td>

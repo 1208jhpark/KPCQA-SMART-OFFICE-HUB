@@ -34,11 +34,76 @@ const DEPT_ORDER_PATHS = [
 const UPLOAD_DIR = path.join(process.cwd(), 'public', 'uploads', 'production-office-quote');
 const MAX_BYTES = 20 * 1024 * 1024;
 
+const READ_PATHS = [
+  ...APPLICANT_PATHS,
+  ...DEPT_ORDER_PATHS,
+  '/production/custom/dept-master/inspection',
+  '/production/custom/dept-master/archive',
+  '/production/custom/dept-master/history',
+  '/production/custom/sign/inspection',
+  '/production/custom/bind/inspection',
+  '/production/custom/print/inspection',
+  '/production/custom/sign/archive',
+  '/production/custom/bind/archive',
+  '/production/custom/print/archive',
+];
+
 function asOptionsRecord(value: unknown): Record<string, unknown> {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     return value as Record<string, unknown>;
   }
   return {};
+}
+
+function safeStoredFileName(raw: string) {
+  const name = path.basename(String(raw || '').trim());
+  if (!name || name !== String(raw || '').trim()) return '';
+  if (!/^quote_[\w.-]+$/i.test(name)) return '';
+  return name;
+}
+
+function mimeForName(name: string) {
+  const ext = path.extname(name).toLowerCase();
+  if (ext === '.pdf') return 'application/pdf';
+  if (ext === '.xlsx') {
+    return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  }
+  if (ext === '.xls') return 'application/vnd.ms-excel';
+  return 'application/octet-stream';
+}
+
+/**
+ * [GET] 견적서 원본 파일 — static /uploads 가 비어 있어도 디스크에서 제공
+ * ?file=quote_...xlsx
+ */
+export async function GET(req: Request) {
+  try {
+    await authorizeAnyMenuPaths(READ_PATHS);
+    const fileName = safeStoredFileName(
+      new URL(req.url).searchParams.get('file') || ''
+    );
+    if (!fileName) {
+      return NextResponse.json({ message: '파일명이 올바르지 않습니다.' }, { status: 400 });
+    }
+    const fullPath = path.join(UPLOAD_DIR, fileName);
+    const bytes = await fs.readFile(fullPath);
+    return new NextResponse(bytes, {
+      status: 200,
+      headers: {
+        'Content-Type': mimeForName(fileName),
+        'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+        'Cache-Control': 'private, no-store',
+      },
+    });
+  } catch (error: any) {
+    if (error?.code === 'ENOENT') {
+      return NextResponse.json({ message: '파일을 찾을 수 없습니다.' }, { status: 404 });
+    }
+    const authRes = authErrorToResponse(error);
+    if (authRes.status !== 500) return authRes;
+    console.error('[my-orders/quote-attachment GET]', error);
+    return NextResponse.json({ message: '견적서 파일을 불러오지 못했습니다.' }, { status: 500 });
+  }
 }
 
 /** [POST] 사무문구 드림디포 견적서 첨부 (신청 직후) */

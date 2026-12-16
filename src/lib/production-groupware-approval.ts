@@ -13,6 +13,10 @@
 export const DEFAULT_PROD_GROUPWARE_APPROVAL_URL =
   'https://gw.kpcqa.or.kr/#/popup?MicroModuleCode=ea&tiKeyCode=mg_66&callComp=UCAP001';
 
+/** 전자결재 완료함(UCA2030) — 세션·일회성 파라미터 제외 */
+export const DEFAULT_PROD_GROUPWARE_APPROVAL_DONE_URL =
+  'https://gw.kpcqa.or.kr/#/UC/UCA/UCA0000?specialLnb=Y&moduleCode=UC&menuCode=UCA&pageCode=UCA2030';
+
 const EPHEMERAL_HASH_KEYS = [
   'popupUUID',
   'popupUuid',
@@ -87,5 +91,43 @@ export function resolveProdGroupwareApprovalUrl(raw?: string | null): string {
     return u.toString();
   } catch {
     return DEFAULT_PROD_GROUPWARE_APPROVAL_URL;
+  }
+}
+
+function sanitizeGwApprovalDoneUrl(u: URL): string {
+  const { path, params } = parseHashRoute(u.hash);
+  for (const key of EPHEMERAL_HASH_KEYS) params.delete(key);
+
+  if (!params.get('specialLnb')) params.set('specialLnb', 'Y');
+  if (!params.get('moduleCode')) params.set('moduleCode', 'UC');
+  if (!params.get('menuCode')) params.set('menuCode', 'UCA');
+  if (!params.get('pageCode')) params.set('pageCode', 'UCA2030');
+
+  const next = new URL(u.origin);
+  const routePath =
+    path.includes('UCA0000') || path.includes('/UC/')
+      ? path.startsWith('/')
+        ? path
+        : `/${path}`
+      : '/UC/UCA/UCA0000';
+  next.hash = buildHashRoute(routePath, params);
+  return next.toString();
+}
+
+/** 결재완료서(완료함) 바로가기 — 기본 UCA2030 */
+export function resolveProdGroupwareApprovalDoneUrl(raw?: string | null): string {
+  const t = String(raw || '').trim();
+  if (!t) return DEFAULT_PROD_GROUPWARE_APPROVAL_DONE_URL;
+  try {
+    const u = new URL(t);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') {
+      return DEFAULT_PROD_GROUPWARE_APPROVAL_DONE_URL;
+    }
+    if (u.hostname.toLowerCase().includes('gw.kpcqa') || u.hash.includes('UCA')) {
+      return sanitizeGwApprovalDoneUrl(u);
+    }
+    return u.toString();
+  } catch {
+    return DEFAULT_PROD_GROUPWARE_APPROVAL_DONE_URL;
   }
 }
