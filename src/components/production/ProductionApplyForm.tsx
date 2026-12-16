@@ -3802,73 +3802,38 @@ return (
             )}
 
             <div className="min-w-0">
-              <div className="flex items-center justify-between gap-2 mb-2">
-                <label className="block text-sm font-semibold text-slate-900">
-                  {formTitleStepNumber + (activeTab === 'OFFICE_SUPPLIES' ? 1 : 2)}.
-                  외주업체 선택 <span className="text-red-500">*</span>
-                </label>
-                <button
-                  type="button"
-                  onClick={() => setIsVendorModalOpen(true)}
-                  className="shrink-0 h-8 px-3 bg-slate-800 hover:bg-slate-900 text-white rounded-lg font-medium text-[10px] shadow-sm active:scale-95 transition-all flex items-center gap-1.5 whitespace-nowrap"
+              <label className="block text-sm font-semibold text-slate-900 mb-2">
+                {formTitleStepNumber + (activeTab === 'OFFICE_SUPPLIES' ? 1 : 2)}.
+                외주업체 선택 <span className="text-red-500">*</span>
+              </label>
+              <div className="flex gap-2 h-11 items-stretch">
+                <select
+                  value={signData.vendor}
+                  onChange={(e) => setSignData({ ...signData, vendor: e.target.value })}
+                  title="본 제작 서식 데이터가 전송·다운로드될 최종 외주 업체"
+                  className="flex-1 min-w-0 h-full bg-white border-2 border-emerald-500 rounded-xl px-3 text-xs font-medium text-black outline-none focus:ring-2 focus:ring-emerald-200 cursor-pointer"
                 >
-                  <span>🏢</span> 업체관리 설정
-                </button>
-              </div>
-              <div
-                className="rounded-xl border-2 border-emerald-500 bg-white overflow-hidden divide-y divide-slate-100 max-h-52 overflow-y-auto"
-                title="본 제작 서식 데이터가 전송·다운로드될 최종 외주 업체"
-                role="listbox"
-                aria-label="외주업체 선택"
-              >
-                {activeTab === 'PRINT' ? (
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected={!signData.vendor}
-                    onClick={() => setSignData({ ...signData, vendor: '' })}
-                    className={`w-full text-left px-3 py-2.5 transition-colors ${
-                      !signData.vendor ? 'bg-emerald-50' : 'hover:bg-slate-50'
-                    }`}
-                  >
-                    <span className="text-xs font-medium text-slate-400">업체를 선택하세요</span>
-                  </button>
-                ) : null}
-                {vendorMasterList.length === 0 ? (
-                  <p className="px-3 py-3 text-[11px] text-slate-400">등록된 외주업체가 없습니다.</p>
-                ) : (
-                  vendorMasterList.map((v) => {
-                    const on = signData.vendor === v.id;
+                  {activeTab === 'PRINT' && (
+                    <option value="">업체를 선택하세요</option>
+                  )}
+                  {vendorMasterList.map((v) => {
                     const memo = String(v.items || '').trim();
                     const name =
                       v.priorityCategory === activeTab ? `★ ${v.label}` : v.label;
                     return (
-                      <button
-                        key={v.id}
-                        type="button"
-                        role="option"
-                        aria-selected={on}
-                        onClick={() => setSignData({ ...signData, vendor: v.id })}
-                        className={`w-full text-left px-3 py-2.5 transition-colors ${
-                          on ? 'bg-emerald-50' : 'hover:bg-slate-50'
-                        }`}
-                      >
-                        <span
-                          className={`block text-xs font-medium ${
-                            on ? 'text-emerald-900' : 'text-slate-800'
-                          }`}
-                        >
-                          {name}
-                        </span>
-                        {memo ? (
-                          <span className="mt-0.5 block text-[11px] font-normal text-slate-400 leading-snug whitespace-normal">
-                            {memo}
-                          </span>
-                        ) : null}
-                      </button>
+                      <option key={v.id} value={v.id}>
+                        {memo ? `${name}  ·  ${memo}` : name}
+                      </option>
                     );
-                  })
-                )}
+                  })}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setIsVendorModalOpen(true)}
+                  className="shrink-0 h-full px-3 bg-slate-800 hover:bg-slate-900 text-white rounded-xl font-medium text-[10px] shadow-sm active:scale-95 transition-all flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <span>🏢</span> 업체관리 설정
+                </button>
               </div>
             </div>
           </div>
