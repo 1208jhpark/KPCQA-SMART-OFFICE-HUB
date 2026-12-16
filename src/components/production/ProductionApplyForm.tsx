@@ -34,7 +34,10 @@ import {
   type OfficeQuoteLine,
 } from '@/lib/production-office-statement-match';
 import { DEFAULT_PROD_PRINT_GROUPWARE_URL } from '@/lib/production-print-groupware';
-import { DEFAULT_PROD_DREAMDEPOT_SHOP_URL } from '@/lib/production-dreamdepot';
+import {
+  DEFAULT_PROD_DREAMDEPOT_CART_PRINT_URL,
+  DEFAULT_PROD_DREAMDEPOT_SHOP_URL,
+} from '@/lib/production-dreamdepot';
 
 const MY_ORDERS_REQUEST_PATH = '/production/custom/my-orders/request';
 const MY_ORDERS_HISTORY_PATH = '/production/custom/my-orders/history';
@@ -419,6 +422,8 @@ const [signData, setSignData] = useState({
   innerPageCount: '',
   coverPageFromAttachment: true,
   innerPageFromAttachment: true,
+  jebonBindMethod: '링',
+  jebonPrintSide: '양면',
   jebonSizeType: 'A4', 
   jebonSize: 'A4', 
   internalSystemSerial: '', 
@@ -1368,9 +1373,23 @@ const formattedValidPeriod = useMemo(() => {
     return 'EA';
   }, [activeTab, signData.printUnitValue, unitOptions]);
 
-  /** 제본 탭: 필드 번호 고정 (인증 종류 무관) */
-  const jebonFormSteps = useMemo(
-    () => ({
+  /** 제본 탭: 일반제본이면 인증 단계 스킵 후 번호 당김 */
+  const jebonFormSteps = useMemo(() => {
+    if (isNormalJebon) {
+      return {
+        certType: 1,
+        certPhase: 0,
+        building: 2,
+        coverDate: 3,
+        size: 4,
+        cover: 5,
+        inner: 6,
+        bindMethod: 7,
+        printSide: 8,
+        formTitle: 9,
+      };
+    }
+    return {
       certType: 1,
       certPhase: 2,
       building: 3,
@@ -1378,10 +1397,11 @@ const formattedValidPeriod = useMemo(() => {
       size: 5,
       cover: 6,
       inner: 7,
-      formTitle: 8,
-    }),
-    []
-  );
+      bindMethod: 8,
+      printSide: 9,
+      formTitle: 10,
+    };
+  }, [isNormalJebon]);
 
   /** 관리용 제목 — 배송지 아래 (전 분류) */
   const formTitleStepNumber = useMemo(() => {
@@ -1470,11 +1490,14 @@ const formattedValidPeriod = useMemo(() => {
       coverPageFromAttachment: true,
       innerPageFromAttachment: true,
       innerPageCount: '',
-      // 일반제본: 인증 단계 해당없음 · 표지 일자 비활성 시 입력 초기화
+      // 일반제본: 인증 단계 스킵(빈 값) · 표지 일자 비활성 시 입력 초기화
       ...(cert.id === 'NORMAL'
-        ? { certPhase: '해당없음' }
+        ? { certPhase: '' }
         : {
-            certPhase: prev.certPhase === '해당없음' ? '예비인증' : prev.certPhase,
+            certPhase:
+              !prev.certPhase || prev.certPhase === '해당없음'
+                ? '예비인증'
+                : prev.certPhase,
           }),
       ...(cert.useJebonCoverDate === false ? { compDateRaw: '' } : {}),
     }));
@@ -2099,6 +2122,19 @@ if (activeTab === 'SIGN') {
       isoCompanyName: signData.isoCompanyName, // 👈 백엔드로 데이터 무사히 넘기기 위해 추가
       vendor: selectedVendorInfo ? selectedVendorInfo.label : signData.vendor,
       certType: selectedCertInfo ? selectedCertInfo.label : signData.certType,
+      certPhase:
+        activeTab === 'JEBON' &&
+        (signData.certType === 'NORMAL' || selectedCertInfo?.id === 'NORMAL')
+          ? ''
+          : signData.certPhase,
+      ...(activeTab === 'JEBON'
+        ? {
+            coverPageFromAttachment: true,
+            coverPageCount: '',
+            innerPageFromAttachment: true,
+            innerPageCount: '',
+          }
+        : {}),
       formattedValidPeriod:
         activeTab === 'SIGN' &&
         useValidPeriodField &&
@@ -2731,12 +2767,29 @@ return (
             {/* 🔥 2. 제본 — 노란 신청 내용 안에 필드만 (안쪽 박스 없음) */}
             {activeTab === 'JEBON' && (
               <div className="space-y-6 animate-fade-in pt-2">
-                <p className="text-xs font-medium text-slate-700 leading-relaxed">
-                  그룹웨어 결재 필요시 승인 후 신청 / 첨부파일은 NAS 활용 별첨 (파일명 관리용 제목 설정과 일치 권장)
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-medium text-slate-700 leading-relaxed min-w-0">
+                    그룹웨어 결재 필요시 승인 후 신청 / 첨부파일은 NAS 활용 별첨 (파일명 관리용 제목 설정과 일치 권장)
+                  </p>
+                  <a
+                    href={DEFAULT_PROD_PRINT_GROUPWARE_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="인쇄물 제작 신청서(그룹웨어 결재)"
+                    className="inline-flex items-center gap-1 shrink-0 rounded-lg bg-indigo-600 hover:bg-indigo-700 px-3 py-1.5 text-[11px] font-medium text-white shadow-sm transition-colors"
+                  >
+                    [인쇄물 제작 신청서] 그룹웨어 결재 바로가기↗
+                  </a>
+                </div>
 
-                {/* 🚀 1·2: 제본 종류 / 인증 단계 */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {/* 🚀 1·2: 제본 종류 / 인증 단계(일반제본은 스킵) */}
+                <div
+                  className={
+                    isNormalJebon
+                      ? 'grid grid-cols-1 gap-4'
+                      : 'grid grid-cols-1 md:grid-cols-2 gap-4'
+                  }
+                >
                   <div>
                     <label className="block text-sm font-semibold text-slate-900 mb-2">
                       {jebonFormSteps.certType}. 제본 종류 선택 <span className="text-red-500">*</span>
@@ -2756,7 +2809,8 @@ return (
                       ))}
                     </select>
                   </div>
-                  <div className="animate-fade-in">
+                  {!isNormalJebon && (
+                    <div className="animate-fade-in">
                       <label className="block text-sm font-semibold text-slate-900 mb-2">
                         {jebonFormSteps.certPhase}. 인증의 단계 <span className="text-red-500">*</span>
                       </label>
@@ -2765,11 +2819,11 @@ return (
                         onChange={(e) => setSignData({ ...signData, certPhase: e.target.value })}
                         className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-xs font-medium text-slate-800 focus:ring-2 focus:ring-blue-500 outline-none cursor-pointer hover:bg-white"
                       >
-                        <option value="해당없음">해당없음</option>
                         <option value="예비인증">예비인증</option>
                         <option value="본인증">본인증</option>
                       </select>
                     </div>
+                  )}
                 </div>
 
                 <div className="border-t border-slate-200/80" aria-hidden />
@@ -2778,11 +2832,11 @@ return (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
                   <div className="min-w-0">
                     <label className="block text-sm font-semibold text-slate-900 mb-2 leading-snug">
-                      {jebonFormSteps.building}. 프로젝트명/건물명/표지제목
+                      {jebonFormSteps.building}. 원고명(프로젝트명/건물명)
                     </label>
                     <input
                       type="text"
-                      placeholder="프로젝트명·건물명·표지 제목 등 해당 시 기재"
+                      placeholder="원고명·프로젝트명·건물명 등 해당 시 기재"
                       value={signData.jebonBuildingName || signData.coverName || ''}
                       onChange={(e) =>
                         setSignData({
@@ -2885,7 +2939,7 @@ return (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center">
                   <div className="min-w-0 flex items-center gap-2">
                     <label className="shrink-0 text-sm font-semibold text-slate-900 whitespace-nowrap">
-                      {jebonFormSteps.size}. 판형 <span className="text-red-500">*</span>
+                      {jebonFormSteps.size}. 판형사이즈 <span className="text-red-500">*</span>
                     </label>
                     <select
                       value={signData.jebonSizeType || jebonSizeMasterList[0]?.code || 'A4'}
@@ -2905,7 +2959,7 @@ return (
                         </option>
                       ))}
                     </select>
-                    {isJebonCustomSizeCode(signData.jebonSizeType) ? (
+                    {isJebonCustomSizeCode(signData.jebonSizeType) && (
                       <input
                         type="text"
                         placeholder="규격"
@@ -2913,13 +2967,6 @@ return (
                         onChange={(e) => setSignData({ ...signData, jebonSize: e.target.value })}
                         className="w-24 shrink-0 bg-white border border-slate-200 rounded-lg px-2 py-2 text-xs font-medium outline-none focus:ring-2 focus:ring-blue-500"
                       />
-                    ) : (
-                      <span
-                        className="shrink-0 text-[10px] font-medium text-slate-400 whitespace-nowrap max-w-[5.5rem] truncate"
-                        title={signData.jebonSize || ''}
-                      >
-                        {signData.jebonSize || ''}
-                      </span>
                     )}
                   </div>
 
@@ -2937,7 +2984,7 @@ return (
                         value={useJebonCoverField ? signData.coverColor : ''}
                         onChange={(e) => setSignData({ ...signData, coverColor: e.target.value })}
                         disabled={!useJebonCoverField}
-                        title="인쇄 방식"
+                        title="인쇄 색상"
                         className={`w-[4.5rem] shrink-0 border rounded-lg px-1.5 py-2 text-xs outline-none ${
                           useJebonCoverField
                             ? 'bg-white border-slate-200 font-medium text-slate-700 cursor-pointer focus:ring-2 focus:ring-blue-500'
@@ -2953,50 +3000,6 @@ return (
                           <option value="">—</option>
                         )}
                       </select>
-                      <input
-                        type="number"
-                        placeholder="면수"
-                        title="면수 (PDF 쪽수)"
-                        value={
-                          useJebonCoverField && !signData.coverPageFromAttachment
-                            ? signData.coverPageCount || ''
-                            : ''
-                        }
-                        onChange={(e) =>
-                          setSignData({
-                            ...signData,
-                            coverPageCount: e.target.value,
-                            coverPageFromAttachment: false,
-                          })
-                        }
-                        disabled={!useJebonCoverField || signData.coverPageFromAttachment}
-                        className={`w-14 shrink-0 border rounded-lg px-1.5 py-2 text-xs font-medium outline-none text-right ${
-                          useJebonCoverField && !signData.coverPageFromAttachment
-                            ? 'bg-white border-slate-200 focus:ring-2 focus:ring-blue-500'
-                            : 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
-                        }`}
-                      />
-                      {useJebonCoverField && (
-                        <label
-                          className="inline-flex items-center gap-0.5 cursor-pointer select-none shrink-0"
-                          title="면수는 첨부파일에 따름"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={signData.coverPageFromAttachment}
-                            onChange={(e) => {
-                              const checked = e.target.checked;
-                              setSignData({
-                                ...signData,
-                                coverPageFromAttachment: checked,
-                                coverPageCount: checked ? '' : signData.coverPageCount,
-                              });
-                            }}
-                            className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                          />
-                          <span className="text-[10px] font-medium text-slate-500">첨부파일에 따름</span>
-                        </label>
-                      )}
                     </div>
 
                     <div className="min-w-0 flex flex-wrap items-center gap-1.5">
@@ -3006,51 +3009,48 @@ return (
                       <select
                         value={signData.innerColor}
                         onChange={(e) => setSignData({ ...signData, innerColor: e.target.value })}
-                        title="인쇄 방식"
+                        title="인쇄 색상"
                         className="w-[4.5rem] shrink-0 bg-white border border-slate-200 rounded-lg px-1.5 py-2 text-xs font-medium text-slate-700 focus:ring-2 focus:ring-blue-500 outline-none cursor-pointer"
                       >
                         <option value="흑백">흑백</option>
                         <option value="컬러">컬러</option>
                       </select>
-                      <input
-                        type="number"
-                        placeholder="면수"
-                        title="면수 (PDF 쪽수)"
-                        value={signData.innerPageFromAttachment ? '' : signData.innerPageCount || ''}
-                        onChange={(e) =>
-                          setSignData({
-                            ...signData,
-                            innerPageCount: e.target.value,
-                            innerPageFromAttachment: false,
-                          })
-                        }
-                        disabled={signData.innerPageFromAttachment}
-                        className={`w-14 shrink-0 border rounded-lg px-1.5 py-2 text-xs font-medium outline-none text-right ${
-                          signData.innerPageFromAttachment
-                            ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
-                            : 'bg-white border-slate-200 focus:ring-2 focus:ring-blue-500'
-                        }`}
-                      />
-                      <label
-                        className="inline-flex items-center gap-0.5 cursor-pointer select-none shrink-0"
-                        title="면수는 첨부파일에 따름"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={signData.innerPageFromAttachment}
-                          onChange={(e) => {
-                            const checked = e.target.checked;
-                            setSignData({
-                              ...signData,
-                              innerPageFromAttachment: checked,
-                              innerPageCount: checked ? '' : signData.innerPageCount,
-                            });
-                          }}
-                          className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                        />
-                        <span className="text-[10px] font-medium text-slate-500">첨부파일에 따름</span>
-                      </label>
                     </div>
+                  </div>
+                </div>
+
+                <div className="border-t border-slate-200/80" aria-hidden />
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-sm font-semibold text-slate-900 mb-2">
+                      {jebonFormSteps.bindMethod}. 제본방식 <span className="text-red-500">*</span>
+                    </label>
+                    <select
+                      value={signData.jebonBindMethod || '링'}
+                      onChange={(e) =>
+                        setSignData({ ...signData, jebonBindMethod: e.target.value })
+                      }
+                      className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-xs font-medium text-slate-800 focus:ring-2 focus:ring-blue-500 outline-none cursor-pointer hover:bg-white"
+                    >
+                      <option value="링">링</option>
+                      <option value="책자">책자</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-sm font-semibold text-slate-900 mb-2">
+                      {jebonFormSteps.printSide}. 인쇄방식 <span className="text-red-500">*</span>
+                    </label>
+                    <select
+                      value={signData.jebonPrintSide || '양면'}
+                      onChange={(e) =>
+                        setSignData({ ...signData, jebonPrintSide: e.target.value })
+                      }
+                      className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-xs font-medium text-slate-800 focus:ring-2 focus:ring-blue-500 outline-none cursor-pointer hover:bg-white"
+                    >
+                      <option value="양면">양면</option>
+                      <option value="단면">단면</option>
+                    </select>
                   </div>
                 </div>
               </div>
@@ -3075,9 +3075,12 @@ return (
                     </a>
                   </div>
 
-                  {/* 🚀 1. 물품 선택을 가장 먼저 하도록 상단으로 이동! */}
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                    
+                  {/* 🚀 1. 물품 선택 (일반 품목은 주문물품만 · 기타소모품만 직접기재) */}
+                  <div
+                    className={`grid grid-cols-1 gap-6 ${
+                      isPrintCustomItem ? 'md:grid-cols-2' : ''
+                    }`}
+                  >
                     {/* 1. 주문 물품 선택 — 제품명(검정) + 참고(회색) */}
                     <div ref={printItemMenuRef} className="relative">
                       <label className="block text-sm font-semibold text-slate-900 mb-2">
@@ -3135,19 +3138,13 @@ return (
                       )}
                     </div>
 
-                    {/* 2. 규격 매핑 및 동적 직접 입력 전환창 */}
-                    <div>
-                      <label className="block text-sm font-semibold text-slate-900 mb-2">
-                        {isPrintCustomItem ? (
-                          <>
-                            1. 기타소모품 명칭/규격 직접 기재 <span className="text-red-500">*</span>
-                          </>
-                        ) : (
-                          '선택 물품 정보/규격'
-                        )}
-                      </label>
-
-                      {isPrintCustomItem ? (
+                    {/* 기타소모품만 명칭/규격 직접 기재 (일반 품목은 주문물품과 중복이라 숨김) */}
+                    {isPrintCustomItem && (
+                      <div>
+                        <label className="block text-sm font-semibold text-slate-900 mb-2">
+                          1. 기타소모품 명칭/규격 직접 기재{' '}
+                          <span className="text-red-500">*</span>
+                        </label>
                         <div className="relative animate-fade-in">
                           <input
                             type="text"
@@ -3162,19 +3159,8 @@ return (
                             입력모드
                           </span>
                         </div>
-                      ) : (
-                        <div className="w-full bg-slate-100/80 border border-slate-200 rounded-xl px-4 py-3 text-xs font-medium text-slate-500 flex items-center justify-between gap-2 shadow-inner">
-                          <span className="text-slate-700">
-                            {[selectedPrintItem?.name, selectedPrintItem?.size]
-                              .filter(Boolean)
-                              .join(' ') || signData.printItemType || '—'}
-                          </span>
-                          <span className="text-[10px] text-slate-400 font-medium tracking-wider shrink-0">
-                            ✔️ 선택사항 확인
-                          </span>
-                        </div>
-                      )}
-                    </div>
+                      </div>
+                    )}
                   </div>
 
                   {/* 🚀 2, 3. 상세 내용 및 비고 */}
@@ -3215,22 +3201,42 @@ return (
 {/* 🔥 4. 사무문구류 — 노란 신청 내용 안에 필드만 (안쪽 박스 없음) */}
 {activeTab === 'OFFICE_SUPPLIES' && (
               <div className="space-y-6 animate-fade-in pt-2">
-                  <div className="flex flex-wrap items-start justify-end gap-2">
-                    {SHOW_SUPPLIES_PDF_QUOTE ? (
-                      <p className="mr-auto text-xs font-medium text-slate-700 leading-relaxed min-w-0">
-                        2) (PDF) 부서 취합 견적서 보유: 그룹웨어 결재 승인 후 신청 진행
-                      </p>
-                    ) : null}
-                    <a
-                      href={DEFAULT_PROD_DREAMDEPOT_SHOP_URL}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      title="드림디포 쇼핑몰 — 장바구니에서 견적서 출력·다운로드"
-                      className="inline-flex items-center gap-1 shrink-0 rounded-lg bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 text-[11px] font-medium text-white shadow-sm transition-colors"
-                    >
-                      드림디포 바로가기↗
-                    </a>
+                  <div className="flex items-end gap-2">
+                    <div className="flex flex-col items-center gap-0.5">
+                      <a
+                        href={DEFAULT_PROD_DREAMDEPOT_SHOP_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title="드림디포 쇼핑몰"
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors"
+                      >
+                        드림디포↗
+                      </a>
+                      <span className="text-[10px] font-medium text-emerald-700 leading-none">
+                        [장바구니 담기]
+                      </span>
+                    </div>
+                    <div className="flex flex-col items-center gap-0.5">
+                      <a
+                        href={DEFAULT_PROD_DREAMDEPOT_CART_PRINT_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title="장바구니 견적서 출력"
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors"
+                      >
+                        견적서 출력↗
+                      </a>
+                      <span className="text-[10px] font-medium text-teal-700 leading-none">
+                        [엑셀다운로드]
+                      </span>
+                    </div>
                   </div>
+
+                  {SHOW_SUPPLIES_PDF_QUOTE ? (
+                    <p className="text-xs font-medium text-slate-700 leading-relaxed min-w-0">
+                      2) (PDF) 부서 취합 견적서 보유: 그룹웨어 결재 승인 후 신청 진행
+                    </p>
+                  ) : null}
 
                   {/* 1. 견적서 첨부 (관리용 제목은 배송지 아래) */}
                   <div>
@@ -3646,76 +3652,204 @@ return (
         </div>
         ) : null}
 
-{/* 관리용 제목 — 실배송지 아래 (현판~사무문구류) */}
+{/* 관리용 제목 — 실배송지 아래 · 제목·수량·외주 한 줄 (사무용품은 견적 수량이라 수량칸 생략) */}
 {formTitleStepNumber != null && (
         <div className="p-6 bg-white rounded-2xl border border-slate-200 shadow-sm space-y-3">
-          <div className="flex items-center gap-2">
-            <label className="block text-sm font-semibold text-slate-900">
-              {formTitleStepNumber}. 관리용 제목 설정 <span className="text-red-500">*</span>
-            </label>
-            <button
-              type="button"
-              onClick={() => {
-                if (activeTab === 'SIGN') {
-                  setTitleManualByTab((prev) => ({ ...prev, SIGN: false }));
-                  setSignData({
-                    ...signData,
-                    signFormTitle: autoSignFormTitle,
-                  });
-                } else if (activeTab === 'PRINT') {
-                  setTitleManualByTab((prev) => ({ ...prev, PRINT: false }));
-                  setSignData({
-                    ...signData,
-                    printFormTitle: autoPrintFormTitle,
-                  });
-                } else if (activeTab === 'JEBON') {
-                  setTitleManualByTab((prev) => ({ ...prev, JEBON: false }));
-                  setSignData({
-                    ...signData,
-                    jebonFormTitle: autoJebonFormTitle,
-                  });
-                } else {
-                  setTitleManualByTab((prev) => ({ ...prev, OFFICE_SUPPLIES: false }));
-                  setSignData({
-                    ...signData,
-                    suppliesProjectName: autoSuppliesFormTitle,
-                  });
+          <div
+            className={`grid grid-cols-1 gap-4 items-start ${
+              activeTab === 'OFFICE_SUPPLIES'
+                ? 'lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1.3fr)]'
+                : 'lg:grid-cols-[minmax(0,1.5fr)_11rem_minmax(0,1.3fr)]'
+            }`}
+          >
+            <div className="min-w-0 space-y-3">
+              <div className="flex items-center gap-2">
+                <label className="block text-sm font-semibold text-slate-900">
+                  {formTitleStepNumber}. 관리용 제목 설정{' '}
+                  <span className="text-red-500">*</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (activeTab === 'SIGN') {
+                      setTitleManualByTab((prev) => ({ ...prev, SIGN: false }));
+                      setSignData({
+                        ...signData,
+                        signFormTitle: autoSignFormTitle,
+                      });
+                    } else if (activeTab === 'PRINT') {
+                      setTitleManualByTab((prev) => ({ ...prev, PRINT: false }));
+                      setSignData({
+                        ...signData,
+                        printFormTitle: autoPrintFormTitle,
+                      });
+                    } else if (activeTab === 'JEBON') {
+                      setTitleManualByTab((prev) => ({ ...prev, JEBON: false }));
+                      setSignData({
+                        ...signData,
+                        jebonFormTitle: autoJebonFormTitle,
+                      });
+                    } else {
+                      setTitleManualByTab((prev) => ({
+                        ...prev,
+                        OFFICE_SUPPLIES: false,
+                      }));
+                      setSignData({
+                        ...signData,
+                        suppliesProjectName: autoSuppliesFormTitle,
+                      });
+                    }
+                  }}
+                  className="text-[9px] font-medium text-blue-700 bg-white hover:bg-sky-50 px-2 py-0.5 rounded border border-sky-300 transition-colors shrink-0 cursor-pointer"
+                >
+                  ⚡ 제목 자동 생성
+                </button>
+              </div>
+              <input
+                type="text"
+                placeholder="스펙에 맞춰 자동 생성됩니다. 필요 시 직접 수정해 주세요."
+                value={
+                  activeTab === 'SIGN'
+                    ? signData.signFormTitle || ''
+                    : activeTab === 'PRINT'
+                      ? signData.printFormTitle || ''
+                      : activeTab === 'JEBON'
+                        ? signData.jebonFormTitle || ''
+                        : signData.suppliesProjectName || ''
                 }
-              }}
-              className="text-[9px] font-medium text-blue-700 bg-white hover:bg-sky-50 px-2 py-0.5 rounded border border-sky-300 transition-colors shrink-0 cursor-pointer"
-            >
-              ⚡ 제목 자동 생성
-            </button>
+                onChange={(e) => {
+                  if (activeTab === 'SIGN') {
+                    setTitleManualByTab((prev) => ({ ...prev, SIGN: true }));
+                    setSignData({ ...signData, signFormTitle: e.target.value });
+                  } else if (activeTab === 'PRINT') {
+                    setTitleManualByTab((prev) => ({ ...prev, PRINT: true }));
+                    setSignData({ ...signData, printFormTitle: e.target.value });
+                  } else if (activeTab === 'JEBON') {
+                    setTitleManualByTab((prev) => ({ ...prev, JEBON: true }));
+                    setSignData({ ...signData, jebonFormTitle: e.target.value });
+                  } else {
+                    setTitleManualByTab((prev) => ({
+                      ...prev,
+                      OFFICE_SUPPLIES: true,
+                    }));
+                    setSignData({
+                      ...signData,
+                      suppliesProjectName: e.target.value,
+                    });
+                  }
+                }}
+                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-xs font-medium outline-none focus:bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-200 transition-colors"
+              />
+            </div>
+
+            {activeTab !== 'OFFICE_SUPPLIES' && (
+              <div className="min-w-0">
+                <label className="block text-sm font-semibold text-slate-900 mb-2">
+                  {formTitleStepNumber + 1}. 주문수량/단위
+                </label>
+                {activeTab === 'PRINT' ? (
+                  <div className="flex gap-1.5 h-11">
+                    <input
+                      type="number"
+                      min={1}
+                      value={signData.quantity}
+                      onChange={(e) =>
+                        setSignData({
+                          ...signData,
+                          quantity: Math.max(1, parseInt(e.target.value) || 1),
+                        })
+                      }
+                      className="w-[4.5rem] h-full bg-white border-2 border-emerald-500 rounded-xl px-2 text-xs font-medium text-center outline-none focus:ring-2 focus:ring-emerald-200"
+                    />
+                    <select
+                      value={signData.printUnitValue || 'VAL_1'}
+                      onChange={(e) =>
+                        setSignData({ ...signData, printUnitValue: e.target.value })
+                      }
+                      className="flex-1 min-w-0 h-full bg-white border-2 border-emerald-500 rounded-xl px-2 text-[11px] font-medium text-slate-700 outline-none focus:ring-2 focus:ring-emerald-200"
+                      title="단위 (unit_category_group)"
+                    >
+                      {(unitOptions.length
+                        ? unitOptions
+                        : [{ label: '개(EA)', value: 'VAL_1' }]
+                      ).map((u) => (
+                        <option key={u.value} value={u.value}>
+                          {u.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  <div className="flex gap-1.5 h-11">
+                    <input
+                      type="number"
+                      min={1}
+                      value={signData.quantity}
+                      onChange={(e) =>
+                        setSignData({
+                          ...signData,
+                          quantity: Math.max(1, parseInt(e.target.value) || 1),
+                        })
+                      }
+                      className="flex-1 min-w-0 h-full bg-white border-2 border-emerald-500 rounded-xl px-2 text-xs font-medium text-center outline-none focus:ring-2 focus:ring-emerald-200"
+                    />
+                    <span className="shrink-0 h-full min-w-[2.75rem] px-2 inline-flex items-center justify-center rounded-xl border-2 border-emerald-500 bg-emerald-50 text-[11px] font-medium text-emerald-800">
+                      {quantityUnitLabel}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="min-w-0">
+              <label className="block text-sm font-semibold text-slate-900 mb-2">
+                {formTitleStepNumber + (activeTab === 'OFFICE_SUPPLIES' ? 1 : 2)}.
+                외주업체 선택 <span className="text-red-500">*</span>
+              </label>
+              <div className="flex gap-2 h-11 items-stretch">
+                <select
+                  value={signData.vendor}
+                  onChange={(e) => setSignData({ ...signData, vendor: e.target.value })}
+                  title="본 제작 서식 데이터가 전송·다운로드될 최종 외주 업체"
+                  className={`flex-1 min-w-0 h-full bg-white border-2 border-emerald-500 rounded-xl px-3 text-xs font-medium outline-none focus:ring-2 focus:ring-emerald-200 cursor-pointer ${
+                    activeTab === 'PRINT' && !signData.vendor
+                      ? 'text-slate-400'
+                      : 'text-slate-800'
+                  }`}
+                >
+                  {activeTab === 'PRINT' && (
+                    <option value="">업체를 선택하세요</option>
+                  )}
+                  {vendorMasterList.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.priorityCategory === activeTab ? `★ ${v.label}` : v.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setIsVendorModalOpen(true)}
+                  className="shrink-0 h-full px-3 bg-slate-800 hover:bg-slate-900 text-white rounded-xl font-medium text-[10px] shadow-sm active:scale-95 transition-all flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <span>🏢</span> 업체관리 설정
+                </button>
+              </div>
+              {(() => {
+                const memo = vendorMasterList
+                  .find((v) => v.id === signData.vendor)
+                  ?.items?.trim();
+                if (!memo) return null;
+                return (
+                  <p
+                    className="mt-1.5 text-[11px] font-medium text-slate-600 leading-snug truncate"
+                    title={memo}
+                  >
+                    {memo}
+                  </p>
+                );
+              })()}
+            </div>
           </div>
-          <input
-            type="text"
-            placeholder="스펙에 맞춰 자동 생성됩니다. 필요 시 직접 수정해 주세요."
-            value={
-              activeTab === 'SIGN'
-                ? signData.signFormTitle || ''
-                : activeTab === 'PRINT'
-                  ? signData.printFormTitle || ''
-                  : activeTab === 'JEBON'
-                    ? signData.jebonFormTitle || ''
-                    : signData.suppliesProjectName || ''
-            }
-            onChange={(e) => {
-              if (activeTab === 'SIGN') {
-                setTitleManualByTab((prev) => ({ ...prev, SIGN: true }));
-                setSignData({ ...signData, signFormTitle: e.target.value });
-              } else if (activeTab === 'PRINT') {
-                setTitleManualByTab((prev) => ({ ...prev, PRINT: true }));
-                setSignData({ ...signData, printFormTitle: e.target.value });
-              } else if (activeTab === 'JEBON') {
-                setTitleManualByTab((prev) => ({ ...prev, JEBON: true }));
-                setSignData({ ...signData, jebonFormTitle: e.target.value });
-              } else {
-                setTitleManualByTab((prev) => ({ ...prev, OFFICE_SUPPLIES: true }));
-                setSignData({ ...signData, suppliesProjectName: e.target.value });
-              }
-            }}
-            className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-xs font-medium outline-none focus:bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-200 transition-colors"
-          />
         </div>
       )}
 
@@ -3767,450 +3901,333 @@ return (
         </div>
       )}
 
-          {/* 제출 직전: 좌측 50%(수량·외주·업체관리) / 우측 50%(제출) */}
+          {/* 제출 직전: 신청서 제출만 (수량·외주는 관리용 제목 옆) */}
           <div className="pt-6 mt-6 border-t border-slate-100">
-            <div className="flex flex-col lg:flex-row gap-3 items-stretch">
-              <div className="lg:w-1/2 min-w-0 flex flex-wrap gap-3 items-start">
-              {activeTab !== 'OFFICE_SUPPLIES' && (
-                <div
-                  className={`shrink-0 ${
-                    activeTab === 'PRINT' ? 'w-48' : 'w-24'
-                  }`}
-                >
-                  <label className="block text-[10px] font-medium text-slate-500 tracking-widest uppercase mb-1.5 text-center h-4">
-                    {activeTab === 'PRINT' ? '수량 / 단위' : `수량 (${quantityUnitLabel})`}
-                  </label>
-                  {activeTab === 'PRINT' ? (
-                    <div className="flex gap-1.5 h-11">
-                      <input
-                        type="number"
-                        min={1}
-                        value={signData.quantity}
-                        onChange={(e) =>
-                          setSignData({
-                            ...signData,
-                            quantity: Math.max(1, parseInt(e.target.value) || 1),
-                          })
-                        }
-                        className="w-[4.5rem] h-full bg-white border-2 border-emerald-500 rounded-xl px-2 text-xs font-medium text-center outline-none focus:ring-2 focus:ring-emerald-200"
-                      />
-                      <select
-                        value={signData.printUnitValue || 'VAL_1'}
-                        onChange={(e) =>
-                          setSignData({ ...signData, printUnitValue: e.target.value })
-                        }
-                        className="flex-1 min-w-0 h-full bg-white border-2 border-emerald-500 rounded-xl px-2 text-[11px] font-medium text-slate-700 outline-none focus:ring-2 focus:ring-emerald-200"
-                        title="단위 (unit_category_group)"
-                      >
-                        {(unitOptions.length
-                          ? unitOptions
-                          : [{ label: '개(EA)', value: 'VAL_1' }]
-                        ).map((u) => (
-                          <option key={u.value} value={u.value}>
-                            {u.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  ) : (
-                    <input
-                      type="number"
-                      min={1}
-                      value={signData.quantity}
-                      onChange={(e) =>
-                        setSignData({
-                          ...signData,
-                          quantity: Math.max(1, parseInt(e.target.value) || 1),
-                        })
-                      }
-                      className="w-full h-11 bg-white border-2 border-emerald-500 rounded-xl px-3 text-xs font-medium text-center outline-none focus:ring-2 focus:ring-emerald-200"
-                    />
-                  )}
-                </div>
+            <button
+              type="button"
+              onClick={handleSubmit}
+              disabled={
+                isSubmitting || (activeTab === 'PRINT' && !signData.vendor)
+              }
+              className={`w-full h-11 font-medium text-xs rounded-xl transition-all shadow-md text-white
+                ${
+                  isSubmitting
+                    ? 'bg-slate-400 cursor-wait active:scale-100'
+                    : 'bg-blue-600 hover:bg-blue-700 active:scale-[0.99]'
+                }`}
+            >
+              {isSubmitting ? (
+                <span className="flex items-center justify-center gap-2">
+                  <span className="animate-spin text-lg">⏳</span> 데이터 전송 및 처리 중...
+                </span>
+              ) : (
+                '신청서 제출'
               )}
-
-              <div className="flex-1 min-w-0">
-                <label className="block text-[10px] font-medium text-slate-500 tracking-widest uppercase mb-1.5 h-4">
-                  외주 업체 <span className="text-red-500">*</span>
-                  <span className="ml-1.5 text-[9px] font-medium text-slate-400 normal-case tracking-normal">
-                    제출 전 확인
-                  </span>
-                </label>
-                <div className="flex gap-2 h-11 items-stretch">
-                  <select
-                    value={signData.vendor}
-                    onChange={(e) => setSignData({ ...signData, vendor: e.target.value })}
-                    title="본 제작 서식 데이터가 전송·다운로드될 최종 외주 업체"
-                    className={`flex-1 min-w-0 h-full bg-white border-2 border-emerald-500 rounded-xl px-3 text-xs font-medium outline-none focus:ring-2 focus:ring-emerald-200 cursor-pointer ${
-                      activeTab === 'PRINT' && !signData.vendor
-                        ? 'text-slate-400'
-                        : 'text-slate-800'
-                    }`}
-                  >
-                    {activeTab === 'PRINT' && (
-                      <option value="">업체를 선택하세요</option>
-                    )}
-                    {vendorMasterList.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.priorityCategory === activeTab ? `★ ${v.label}` : v.label}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => setIsVendorModalOpen(true)}
-                    className="shrink-0 h-full px-3 bg-slate-800 hover:bg-slate-900 text-white rounded-xl font-medium text-[10px] shadow-sm active:scale-95 transition-all flex items-center gap-1.5 whitespace-nowrap"
-                  >
-                    <span>🏢</span> 업체관리 설정
-                  </button>
-                </div>
-                {(() => {
-                  const memo = vendorMasterList
-                    .find((v) => v.id === signData.vendor)
-                    ?.items?.trim();
-                  if (!memo) return null;
-                  return (
-                    <p className="mt-1.5 text-[11px] font-medium text-slate-600 leading-snug truncate" title={memo}>
-                      {memo}
-                    </p>
-                  );
-                })()}
-              </div>
-              </div>
-
-              <div className="lg:w-1/2 min-w-0">
-                <div className="h-4 mb-1.5" aria-hidden />
-                <button
-                  type="button"
-                  onClick={handleSubmit}
-                  disabled={
-                    isSubmitting ||
-                    (activeTab === 'PRINT' && !signData.vendor)
-                  }
-                  className={`w-full h-11 font-medium text-xs rounded-xl transition-all shadow-md text-white
-                    ${
-                      isSubmitting
-                        ? 'bg-slate-400 cursor-wait active:scale-100'
-                        : 'bg-blue-600 hover:bg-blue-700 active:scale-[0.99]'
-                    }`}
-                >
-                  {isSubmitting ? (
-                    <span className="flex items-center justify-center gap-2">
-                      <span className="animate-spin text-lg">⏳</span> 데이터 전송 및 처리 중...
-                    </span>
-                  ) : (
-                    '신청서 제출'
-                  )}
-                </button>
-              </div>
-            </div>
+            </button>
           </div>
         </div>
       </div>
       </div>
 
-{/* 🏢 [모달 1] 외주 발주 처리 업체 종합 관리 센터 (상세 명함 카드 뷰 적용) */}
+{/* 외주 업체 관리 — 심플 표형 */}
 {isVendorModalOpen && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fade-in">
-          <div className="bg-white rounded-[2.5rem] w-full max-w-4xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[85vh]">
-            <div className="bg-slate-900 p-6 text-white flex justify-between items-center px-8 shrink-0">
-              <div>
-                <h3 className="text-xs font-medium tracking-widest text-blue-400 uppercase">Vendor Management Settings</h3>
-                <div className="flex items-center gap-2 mt-0.5 flex-wrap">
-                  <h2 className="text-xl font-medium">
-                    외주 업체 관리 ·{' '}
-                    {displayCategories.find((c) => c.id === vendorLineCategory)?.label ||
-                      '현재 라인'}
-                  </h2>
-                  <DeptAssigneeLine
-                    editorNames={editorNames}
-                    label="👤 편집 권한자"
-                    popupLabel="편집 권한자"
-                    showIcon={false}
-                    onColor
-                  />
-                </div>
+        <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fade-in">
+          <div className="bg-white border border-slate-200 rounded-[2.5rem] shadow-2xl max-w-5xl w-full p-8 space-y-5 max-h-[85vh] flex flex-col">
+            <div className="border-b border-slate-100 pb-4 flex justify-between items-start gap-3 shrink-0">
+              <div className="min-w-0 space-y-1">
+                <h2 className="text-lg font-black text-slate-900">
+                  ⚙️ 외주업체 관리 ·{' '}
+                  {displayCategories.find((c) => c.id === vendorLineCategory)?.label ||
+                    '현재 라인'}
+                </h2>
+                <p className="text-xs text-slate-500 font-bold">
+                  이 라인 업체 목록은 부서와 무관하게 전사 공통으로 반영됩니다.
+                </p>
+                <DeptAssigneeLine
+                  editorNames={editorNames}
+                  label="👤 우리부서 편집 권한자"
+                  popupLabel="우리부서 편집 권한자"
+                  showIcon={false}
+                />
               </div>
-              <button type="button" onClick={() => setIsVendorModalOpen(false)} className="bg-slate-800 hover:bg-slate-700 text-white font-medium px-4 py-2 rounded-xl text-xs transition-all active:scale-95">닫기 ✕</button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsVendorModalOpen(false);
+                  setEditingVendorId(null);
+                  setEditingVendorData(emptyVendorForm);
+                  setNewVendorData(emptyVendorForm);
+                }}
+                className="px-4 py-2 bg-slate-900 text-white font-black text-xs rounded-xl hover:bg-black shrink-0"
+              >
+                닫기
+              </button>
             </div>
-            
-            <div className="p-8 overflow-y-auto flex-1 bg-slate-50/50 space-y-6">
-              <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-4">
-                
-                <div className="border-b border-slate-100 pb-3 flex justify-between items-end">
-                  <div>
-                    <h4 className="text-sm font-medium text-slate-800">🏢 외주 제작사 등록 관리</h4>
-                    <p className="text-xs text-slate-400 mt-1">
-                      이 라인 전용 업체 목록입니다. 등록은 누구나 가능하며, 수정은 Edit, 시드 업체 삭제는 LV_1만 가능합니다.
-                    </p>
-                    <p className="text-[10px] text-slate-400 mt-1.5 leading-relaxed">
-                      등록한 업체는 이 코너 신청서 <span className="font-medium text-slate-500">외주 업체 · 제출 전 확인</span>에만 반영됩니다.
-                      <span className="font-medium text-slate-500"> 기본 업체</span>를 지정하면 신청 시 자동 선택됩니다.
-                    </p>
-                  </div>
-                </div>
 
-                {/* 🚀 신규 등록 (수정 폼과 동일한 기본 정보 입력 후 등록) */}
-                <div className="space-y-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
-                  <div>
-                    <label className="block text-[9px] font-medium text-slate-400 mb-1">🏢 업체명 (필수)</label>
+            {(() => {
+              const isEditing = Boolean(editingVendorId);
+              const form = isEditing ? editingVendorData : newVendorData;
+              const setForm = isEditing ? setEditingVendorData : setNewVendorData;
+              const inputClass =
+                'w-full p-2 border border-slate-300 rounded-lg text-xs font-bold outline-none bg-white focus:border-indigo-400';
+              return (
+                <div
+                  className={`flex flex-wrap gap-2 items-end p-4 rounded-2xl border shrink-0 ${
+                    isEditing
+                      ? 'bg-amber-50/50 border-amber-200'
+                      : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
+                  <div className="flex-1 min-w-[120px]">
+                    <label className="block text-[10px] font-black text-slate-500 mb-1 ml-1">
+                      업체명
+                    </label>
                     <input
                       type="text"
-                      placeholder="예: ○○인쇄 / ○○제작소"
-                      value={newVendorData.label}
-                      onChange={(e) => setNewVendorData({ ...newVendorData, label: e.target.value })}
-                      className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-sm font-medium outline-none focus:border-blue-500 text-slate-800"
+                      placeholder="필수"
+                      value={form.label}
+                      onChange={(e) => setForm({ ...form, label: e.target.value })}
+                      className={inputClass}
                     />
                   </div>
-
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-                    <div>
-                      <label className="block text-[9px] font-medium text-slate-400 mb-1">👤 담당자 성명 및 직급</label>
-                      <input
-                        type="text"
-                        placeholder="예: 담당자명 직급"
-                        value={newVendorData.managerName}
-                        onChange={(e) => setNewVendorData({ ...newVendorData, managerName: e.target.value })}
-                        className="w-full bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-xs outline-none focus:border-blue-500"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[9px] font-medium text-slate-400 mb-1">📞 연락처</label>
-                      <input
-                        type="text"
-                        placeholder="예: 02-0000-0000"
-                        value={newVendorData.contact}
-                        onChange={(e) => setNewVendorData({ ...newVendorData, contact: e.target.value })}
-                        className="w-full bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-xs outline-none focus:border-blue-500"
-                      />
-                    </div>
-                    <div className="md:col-span-2">
-                      <label className="block text-[9px] font-medium text-slate-400 mb-1">📧 이메일</label>
-                      <input
-                        type="text"
-                        placeholder="예: order@vendor.com"
-                        value={newVendorData.email}
-                        onChange={(e) => setNewVendorData({ ...newVendorData, email: e.target.value })}
-                        className="w-full bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-xs outline-none focus:border-blue-500"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-[9px] font-medium text-slate-400 mb-1">📦 주요 제작 품목 및 비고 메모</label>
+                  <div className="flex-1 min-w-[100px]">
+                    <label className="block text-[10px] font-black text-slate-500 mb-1 ml-1">
+                      담당자
+                    </label>
                     <input
                       type="text"
-                      placeholder={`예: 현판제작, 명함제작, 인증서 용지 / 제본, 기타 제작, 쇼핑백, 상장케이스 / ${officeSuppliesLabel} 등 `}
-                      value={newVendorData.items}
-                      onChange={(e) => setNewVendorData({ ...newVendorData, items: e.target.value })}
-                      className="w-full bg-yellow-50/50 border border-yellow-200/60 rounded-lg px-3 py-2 text-xs outline-none focus:border-yellow-400"
+                      placeholder="성명/직급"
+                      value={form.managerName || ''}
+                      onChange={(e) => setForm({ ...form, managerName: e.target.value })}
+                      className={inputClass}
                     />
                   </div>
-
-                  <label className="flex items-center gap-2 text-[11px] font-medium text-slate-600 cursor-pointer select-none">
+                  <div className="flex-1 min-w-[110px]">
+                    <label className="block text-[10px] font-black text-slate-500 mb-1 ml-1">
+                      담당자연락처
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="전화"
+                      value={form.contact || ''}
+                      onChange={(e) => setForm({ ...form, contact: e.target.value })}
+                      className={inputClass}
+                    />
+                  </div>
+                  <div className="flex-1 min-w-[140px]">
+                    <label className="block text-[10px] font-black text-slate-500 mb-1 ml-1">
+                      이메일주소
+                    </label>
+                    <input
+                      type="email"
+                      placeholder="order@..."
+                      value={form.email || ''}
+                      onChange={(e) => setForm({ ...form, email: e.target.value })}
+                      className={inputClass}
+                    />
+                  </div>
+                  <div className="flex-[1.2] min-w-[120px]">
+                    <label className="block text-[10px] font-black text-slate-500 mb-1 ml-1">
+                      비고메모
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="자유 기재"
+                      value={form.items || ''}
+                      onChange={(e) => setForm({ ...form, items: e.target.value })}
+                      className={inputClass}
+                    />
+                  </div>
+                  <label className="flex items-center gap-1.5 text-[11px] font-bold text-slate-600 cursor-pointer select-none pb-2 px-1">
                     <input
                       type="checkbox"
-                      checked={Boolean(newVendorData.isDefault)}
-                      onChange={(e) =>
-                        setNewVendorData({ ...newVendorData, isDefault: e.target.checked })
-                      }
+                      checked={Boolean(form.isDefault)}
+                      onChange={(e) => setForm({ ...form, isDefault: e.target.checked })}
                       className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
                     />
-                    이 코너 기본 업체로 지정
+                    기본 업체
                   </label>
-
-                  <div className="flex justify-end pt-2 border-t border-slate-100">
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const label = newVendorData.label.trim();
-                        if (!label) return alert('업체명을 입력하세요.');
-                        if (!vendorLineCategory) {
-                          return alert('라인 정보가 없습니다. 페이지를 새로고침해 주세요.');
-                        }
-                        try {
-                          const res = await fetch('/api/production/custom/admin/vendors', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({
-                              label,
-                              managerName: newVendorData.managerName,
-                              contact: newVendorData.contact,
-                              email: newVendorData.email,
-                              items: newVendorData.items,
-                              category: vendorLineCategory,
-                              isDefault: Boolean(newVendorData.isDefault),
-                            }),
-                          });
-                          const err = await res.json().catch(() => ({}));
-                          if (!res.ok) {
-                            return alert(
-                              err.error || err.message || `업체 등록 실패 (${res.status})`
-                            );
+                  <div className="flex gap-1 pb-0.5">
+                    {isEditing ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingVendorId(null);
+                            setEditingVendorData(emptyVendorForm);
+                          }}
+                          className="px-3 py-2 h-[34px] bg-slate-200 text-slate-700 font-black text-xs rounded-lg hover:bg-slate-300"
+                        >
+                          취소
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!canEdit}
+                          title={!canEdit ? '편집 권한 필요' : undefined}
+                          onClick={async () => {
+                            if (!canEdit) return alertNoEditPermission();
+                            if (!editingVendorData.label.trim())
+                              return alert('업체명을 입력하세요.');
+                            try {
+                              const res = await fetch('/api/production/custom/admin/vendors', {
+                                method: 'PUT',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({
+                                  id: editingVendorId,
+                                  label: editingVendorData.label,
+                                  managerName: editingVendorData.managerName,
+                                  contact: editingVendorData.contact,
+                                  email: editingVendorData.email,
+                                  items: editingVendorData.items,
+                                  category: vendorLineCategory,
+                                  isDefault: Boolean(editingVendorData.isDefault),
+                                }),
+                              });
+                              if (!res.ok) {
+                                const err = await res.json().catch(() => ({}));
+                                return alert(err.message || '저장 실패');
+                              }
+                              setEditingVendorId(null);
+                              setEditingVendorData(emptyVendorForm);
+                              await reloadMasters();
+                            } catch {
+                              alert('저장 중 오류가 발생했습니다.');
+                            }
+                          }}
+                          className={`px-4 py-2 h-[34px] font-black text-xs rounded-lg shadow-sm ${
+                            canEdit
+                              ? 'bg-amber-500 text-white hover:bg-amber-600'
+                              : DISABLED_ACTION_BTN
+                          }`}
+                        >
+                          수정 완료
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const label = newVendorData.label.trim();
+                          if (!label) return alert('업체명을 입력하세요.');
+                          if (!vendorLineCategory) {
+                            return alert('라인 정보가 없습니다. 페이지를 새로고침해 주세요.');
                           }
-                          setNewVendorData(emptyVendorForm);
-                          const created = err?.data;
-                          if (created?.id) {
-                            setVendorMasterList((prev) =>
-                              prev.some((v) => v.id === created.id)
-                                ? prev
-                                : [
-                                    ...prev,
-                                    {
-                                      id: created.id,
-                                      label: created.label,
-                                      managerName: created.managerName || '',
-                                      contact: created.contact || '',
-                                      email: created.email || '',
-                                      items: created.items || '',
-                                      category: created.category || vendorLineCategory,
-                                      priorityCategory: created.priorityCategory || '',
-                                    },
-                                  ]
-                            );
-                            setSignData((prev) => ({
-                              ...prev,
-                              vendor: prev.vendor || created.id,
-                            }));
+                          try {
+                            const res = await fetch('/api/production/custom/admin/vendors', {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({
+                                label,
+                                managerName: newVendorData.managerName,
+                                contact: newVendorData.contact,
+                                email: newVendorData.email,
+                                items: newVendorData.items,
+                                category: vendorLineCategory,
+                                isDefault: Boolean(newVendorData.isDefault),
+                              }),
+                            });
+                            const payload = await res.json().catch(() => ({}));
+                            if (!res.ok) {
+                              return alert(
+                                payload.error ||
+                                  payload.message ||
+                                  `업체 등록 실패 (${res.status})`
+                              );
+                            }
+                            setNewVendorData(emptyVendorForm);
+                            const created = payload?.data;
+                            if (created?.id) {
+                              setVendorMasterList((prev) =>
+                                prev.some((v) => v.id === created.id)
+                                  ? prev
+                                  : [
+                                      ...prev,
+                                      {
+                                        id: created.id,
+                                        label: created.label,
+                                        managerName: created.managerName || '',
+                                        contact: created.contact || '',
+                                        email: created.email || '',
+                                        items: created.items || '',
+                                        category: created.category || vendorLineCategory,
+                                        priorityCategory: created.priorityCategory || '',
+                                      },
+                                    ]
+                              );
+                              setSignData((prev) => ({
+                                ...prev,
+                                vendor: prev.vendor || created.id,
+                              }));
+                            }
+                            await reloadMasters();
+                          } catch {
+                            alert('업체 등록 중 오류가 발생했습니다.');
                           }
-                          await reloadMasters();
-                        } catch {
-                          alert('업체 등록 중 오류가 발생했습니다.');
-                        }
-                      }}
-                      className="font-medium text-xs px-4 py-2.5 rounded-xl shadow-md active:scale-95 transition-all bg-blue-600 hover:bg-blue-700 text-white"
-                    >
-                      + 신규 업체 등록
-                    </button>
+                        }}
+                        className="px-5 py-2 h-[34px] bg-indigo-600 text-white font-black text-xs rounded-lg hover:bg-indigo-700 shadow-sm"
+                      >
+                        신규 등록
+                      </button>
+                    )}
                   </div>
                 </div>
+              );
+            })()}
 
-                {/* 🚀 마스터 리스트 (명함 카드형 UI) */}
-                <div className="grid grid-cols-1 gap-3 max-h-[500px] overflow-y-auto pr-2 mt-4">
-                  {vendorMasterList.map(v => (
-                    <div key={v.id} className="bg-white border border-slate-200 p-4 rounded-2xl hover:border-blue-300 transition-all shadow-sm">
-                      
-                      {/* ==== ✏️ [수정 모드] ==== */}
-                      {editingVendorId === v.id ? (
-                        <div className="space-y-3 animate-fade-in">
-                          <input type="text" placeholder="업체명 (필수)" value={editingVendorData.label} onChange={(e) => setEditingVendorData({...editingVendorData, label: e.target.value})} className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-sm font-medium outline-none focus:border-blue-500 text-slate-800" />
-                          
-                          <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-                            <div>
-                              <label className="block text-[9px] font-medium text-slate-400 mb-1">👤 담당자 성명 및 직급</label>
-                              <input type="text" placeholder="예: 담당자명 직급" value={editingVendorData.managerName || ''} onChange={(e) => setEditingVendorData({...editingVendorData, managerName: e.target.value})} className="w-full bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-xs outline-none focus:border-blue-500" />
-                            </div>
-                            <div>
-                              <label className="block text-[9px] font-medium text-slate-400 mb-1">📞 연락처</label>
-                              <input type="text" placeholder="예: 02-0000-0000" value={editingVendorData.contact || ''} onChange={(e) => setEditingVendorData({...editingVendorData, contact: e.target.value})} className="w-full bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-xs outline-none focus:border-blue-500" />
-                            </div>
-                            <div className="md:col-span-2">
-                              <label className="block text-[9px] font-medium text-slate-400 mb-1">📧 이메일</label>
-                              <input type="text" placeholder="예: order@vendor.com" value={editingVendorData.email || ''} onChange={(e) => setEditingVendorData({...editingVendorData, email: e.target.value})} className="w-full bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-xs outline-none focus:border-blue-500" />
-                            </div>
-                          </div>
-                          
-                          <div>
-                            <label className="block text-[9px] font-medium text-slate-400 mb-1">📦 주요 제작 품목 및 비고 메모</label>
-                            <input type="text" placeholder={`예: 현판제작, 명함제작, 인증서 용지 / 제본, 기타 제작, 쇼핑백, 상장케이스 / ${officeSuppliesLabel} 등 `} value={editingVendorData.items || ''} onChange={(e) => setEditingVendorData({...editingVendorData, items: e.target.value})} className="w-full bg-yellow-50/50 border border-yellow-200/60 rounded-lg px-3 py-2 text-xs outline-none focus:border-yellow-400" />
-                          </div>
-
-                          <label className="flex items-center gap-2 text-[11px] font-medium text-slate-600 cursor-pointer select-none">
-                            <input
-                              type="checkbox"
-                              checked={Boolean(editingVendorData.isDefault)}
-                              onChange={(e) =>
-                                setEditingVendorData({
-                                  ...editingVendorData,
-                                  isDefault: e.target.checked,
-                                })
-                              }
-                              className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                            />
-                            이 코너 기본 업체로 지정
-                          </label>
-
-                          <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-                            <button type="button" onClick={() => setEditingVendorId(null)} className="text-[10px] font-medium text-slate-500 bg-slate-100 px-3 py-1.5 rounded-lg">취소</button>
-                            <button
-                              type="button"
-                              disabled={!canEdit}
-                              title={!canEdit ? '편집 권한 필요' : undefined}
-                              onClick={async () => {
-                                if (!canEdit) return alertNoEditPermission();
-                                if (!editingVendorData.label.trim()) return alert('업체명은 필수입니다.');
-                                try {
-                                  const res = await fetch('/api/production/custom/admin/vendors', {
-                                    method: 'PUT',
-                                    headers: { 'Content-Type': 'application/json' },
-                                    body: JSON.stringify({
-                                      id: v.id,
-                                      label: editingVendorData.label,
-                                      managerName: editingVendorData.managerName,
-                                      contact: editingVendorData.contact,
-                                      email: editingVendorData.email,
-                                      items: editingVendorData.items,
-                                      category: v.category || vendorLineCategory,
-                                      isDefault: Boolean(editingVendorData.isDefault),
-                                    }),
-                                  });
-                                  if (!res.ok) {
-                                    const err = await res.json().catch(() => ({}));
-                                    return alert(err.message || '저장 실패');
-                                  }
-                                  setEditingVendorId(null);
-                                  await reloadMasters();
-                                } catch {
-                                  alert('저장 중 오류가 발생했습니다.');
-                                }
-                              }}
-                              className={`text-[10px] font-medium px-4 py-1.5 rounded-lg shadow-sm transition-colors ${
-                                canEdit
-                                  ? 'text-white bg-emerald-600 hover:bg-emerald-500'
-                                  : DISABLED_ACTION_BTN
-                              }`}
-                            >
-                              저장 완료
-                            </button>
-                          </div>
-                        </div>
-
-                      ) : (
-                        
-                        /* ==== 👀 [보기 모드] ==== */
-                        <div className="flex flex-col gap-2">
-                          <div className="flex justify-between items-start gap-2">
-                            <div className="flex flex-wrap items-center gap-2 min-w-0">
-                              <span className="text-sm font-medium text-slate-800">🏢 {v.label}</span>
-                              <label
-                                className={`inline-flex items-center gap-1.5 text-[10px] font-medium rounded-lg border px-2 py-1 ${
-                                  !canEdit
-                                    ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
-                                    : 'bg-indigo-50 text-indigo-700 border-indigo-200 cursor-pointer'
-                                }`}
-                              >
-                                <input
-                                  type="checkbox"
-                                  disabled={!canEdit}
-                                  checked={
-                                    String(v.priorityCategory || '').toUpperCase() ===
-                                    vendorLineCategory
-                                  }
-                                  onChange={(e) =>
-                                    void handleVendorDefaultChange(v, e.target.checked)
-                                  }
-                                  className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                                />
-                                기본 업체
-                              </label>
-                            </div>
-                            <div className="flex gap-1.5 shrink-0">
+            <div className="max-h-80 overflow-y-auto border border-slate-200 rounded-2xl isolate flex-1 min-h-0">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-100 text-slate-600 font-black sticky top-0 z-10 shadow-[0_1px_0_0_rgb(226,232,240)]">
+                  <tr>
+                    <th className="py-2 px-3 pl-4 bg-slate-100">업체명</th>
+                    <th className="py-2 px-3 bg-slate-100">담당자</th>
+                    <th className="py-2 px-3 bg-slate-100">담당자연락처</th>
+                    <th className="py-2 px-3 bg-slate-100">이메일주소</th>
+                    <th className="py-2 px-3 bg-slate-100">비고메모</th>
+                    <th className="py-2 px-3 text-center bg-slate-100 whitespace-nowrap">기본</th>
+                    <th className="py-2 px-3 text-center pr-4 bg-slate-100">제어</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 font-bold text-slate-700">
+                  {vendorMasterList.map((v) => {
+                    const isDefault =
+                      String(v.priorityCategory || '').toUpperCase() === vendorLineCategory;
+                    return (
+                      <tr
+                        key={v.id}
+                        className={`hover:bg-slate-50 ${
+                          editingVendorId === v.id ? 'bg-amber-50/40' : ''
+                        }`}
+                      >
+                        <td className="py-1.5 px-3 pl-4 font-black text-slate-900 whitespace-nowrap">
+                          {v.label}
+                        </td>
+                        <td className="py-1.5 px-3 whitespace-nowrap">{v.managerName || '-'}</td>
+                        <td className="py-1.5 px-3 whitespace-nowrap">{v.contact || '-'}</td>
+                        <td className="py-1.5 px-3 font-mono text-slate-500 max-w-[160px] truncate" title={v.email || ''}>
+                          {v.email || '-'}
+                        </td>
+                        <td
+                          className="py-1.5 px-3 text-slate-500 max-w-[160px] truncate"
+                          title={v.items || ''}
+                        >
+                          {v.items || <span className="text-slate-300">-</span>}
+                        </td>
+                        <td className="py-1.5 px-3 text-center">
+                          <input
+                            type="checkbox"
+                            disabled={!canEdit}
+                            checked={isDefault}
+                            onChange={(e) => void handleVendorDefaultChange(v, e.target.checked)}
+                            className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                            title="이 코너 기본 업체"
+                          />
+                        </td>
+                        <td className="py-1.5 px-3 pr-4 text-center">
+                          <div className="flex justify-center gap-1">
+                            {canEdit ? (
                               <button
                                 type="button"
-                                disabled={!canEdit}
-                                title={!canEdit ? '편집 권한 필요' : undefined}
                                 onClick={() => {
-                                  if (!canEdit) return alertNoEditPermission();
                                   setEditingVendorId(v.id);
                                   setEditingVendorData({
                                     label: v.label,
@@ -4219,34 +4236,18 @@ return (
                                     email: v.email || '',
                                     items: v.items || '',
                                     category: v.category || vendorLineCategory,
-                                    isDefault:
-                                      String(v.priorityCategory || '').toUpperCase() ===
-                                      vendorLineCategory,
+                                    isDefault,
                                     priorityCategory: v.priorityCategory || '',
                                   });
                                 }}
-                                className={`text-[10px] font-medium px-2.5 py-1 rounded-lg transition-colors border ${
-                                  canEdit
-                                    ? 'text-slate-500 hover:text-blue-600 bg-white border-slate-200 hover:border-blue-200'
-                                    : DISABLED_ACTION_BTN
-                                }`}
+                                className="px-2.5 py-1 rounded-md text-[10px] border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
                               >
                                 수정(Edit)
                               </button>
+                            ) : null}
+                            {(isSeedVendor(v) ? canDeleteLv1Cert : canEdit) ? (
                               <button
                                 type="button"
-                                disabled={
-                                  !(isSeedVendor(v) ? canDeleteLv1Cert : canEdit)
-                                }
-                                title={
-                                  isSeedVendor(v)
-                                    ? canDeleteLv1Cert
-                                      ? undefined
-                                      : '시드 업체 삭제는 LV_1 권한 필요'
-                                    : !canEdit
-                                      ? '편집 권한 필요'
-                                      : undefined
-                                }
                                 onClick={async () => {
                                   if (isSeedVendor(v)) {
                                     if (!canDeleteLv1Cert) return alertNoLv1Permission();
@@ -4270,61 +4271,53 @@ return (
                                       const err = await res.json().catch(() => ({}));
                                       return alert(err.error || err.message || '삭제 실패');
                                     }
+                                    if (editingVendorId === v.id) {
+                                      setEditingVendorId(null);
+                                      setEditingVendorData(emptyVendorForm);
+                                    }
                                     await reloadMasters();
                                   } catch {
                                     alert('삭제 중 오류가 발생했습니다.');
                                   }
                                 }}
-                                className={`text-[10px] font-medium px-2.5 py-1 rounded-lg transition-colors border ${
-                                  (isSeedVendor(v) ? canDeleteLv1Cert : canEdit)
-                                    ? 'text-red-400 hover:text-red-600 bg-white border-slate-200 hover:border-red-200'
-                                    : DISABLED_ACTION_BTN
-                                }`}
+                                className="px-2.5 py-1 rounded-md text-[10px] border border-rose-200 text-rose-600 hover:bg-rose-50"
                               >
-                                {isSeedVendor(v) ? '삭제(LV_1)' : '삭제(Edit)'}
+                                {isSeedVendor(v) ? '삭제(LV_1)' : '삭제'}
                               </button>
-                            </div>
+                            ) : null}
                           </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {vendorMasterList.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="p-6 text-center text-slate-400">
+                        등록된 업체가 없습니다.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
 
-                          {/* 상세 정보 노출 구역 (데이터가 있을 때만 노출) */}
-                          <div className="flex flex-wrap gap-x-4 gap-y-1.5 mt-1">
-                            {v.managerName && <span className="text-[11px] font-medium text-slate-600">👤 <span className="font-medium text-slate-700">{v.managerName}</span></span>}
-                            {v.contact && <span className="text-[11px] font-medium text-slate-600">📞 <span className="font-medium text-slate-700">{v.contact}</span></span>}
-                            {v.email && <span className="text-[11px] font-medium text-slate-600">📧 <span className="font-medium text-slate-700">{v.email}</span></span>}
-                          </div>
-                          
-                          {v.items && (
-                            <div className="mt-1.5 bg-slate-50 border border-slate-100 rounded-lg p-2 text-[11px] text-slate-600 font-medium flex gap-2 items-start">
-                              <span className="shrink-0">📦</span>
-                              <span className="break-all">{v.items}</span>
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100">
-                  <p className="text-[10px] text-slate-400 font-medium leading-relaxed max-w-xl">
-                    ※ 시드 업체(아트로릭·한생미디어 3종·드림디포) 삭제는 LV_1만 가능합니다. 「시드 항목 복구(Edit)」는 누락·삭제분만 다시 채우며 기존 값은 유지합니다.
-                  </p>
-                  <button
-                    type="button"
-                    disabled={!canEdit}
-                    title={!canEdit ? '편집 권한(Edit)이 필요합니다.' : undefined}
-                    onClick={handleRestoreSeedVendors}
-                    className={`text-[10px] font-medium px-3 py-1.5 rounded-lg border transition-colors shrink-0 ${
-                      canEdit
-                        ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
-                        : DISABLED_ACTION_BTN
-                    }`}
-                  >
-                    시드 항목 복구(Edit)
-                  </button>
-                </div>
-
-              </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 shrink-0">
+              <p className="text-[10px] text-slate-400 font-bold leading-relaxed max-w-xl">
+                ※ 시드 항목 복구는 누락·삭제분만 다시 채우며 기존 값은 유지합니다.
+              </p>
+              <button
+                type="button"
+                disabled={!canEdit}
+                title={!canEdit ? '편집 권한(Edit)이 필요합니다.' : undefined}
+                onClick={handleRestoreSeedVendors}
+                className={`px-3 py-2 text-[10px] font-black rounded-xl border shrink-0 ${
+                  canEdit
+                    ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                    : DISABLED_ACTION_BTN
+                }`}
+              >
+                시드 항목 복구(Edit)
+              </button>
             </div>
           </div>
         </div>
@@ -4786,155 +4779,241 @@ return (
 
       {/* 📊 [모달 2] 품목/단가/규격 마스터 대장 모달 */}
       {isPlateModalOpen && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fade-in">
-          <div className="bg-white rounded-[2.5rem] w-full max-w-4xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[85vh]">
-            <div className="bg-slate-900 p-6 text-white flex justify-between items-center px-8 shrink-0">
-              <div>
-                <h3 className="text-xs font-medium tracking-widest text-emerald-400 uppercase">Signage Specs & Pricing Settings</h3>
-                <div className="flex items-center gap-2 mt-0.5 flex-wrap">
-                  <h2 className="text-xl font-medium">현판 품목별 규격 및 단가 설정</h2>
-                  <DeptAssigneeLine
-                    editorNames={editorNames}
-                    label="👤 편집 권한자"
-                    popupLabel="편집 권한자"
-                    showIcon={false}
-                    onColor
-                  />
-                </div>
+        <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fade-in">
+          <div className="bg-white border border-slate-200 rounded-[2.5rem] shadow-2xl max-w-5xl w-full p-8 space-y-5 max-h-[85vh] flex flex-col">
+            <div className="border-b border-slate-100 pb-4 flex justify-between items-start gap-3 shrink-0">
+              <div className="min-w-0 space-y-1">
+                <h2 className="text-lg font-black text-slate-900">
+                  ⚙️ 현판 품목별 규격 및 단가 설정
+                </h2>
+                <p className="text-xs text-slate-500 font-bold">
+                  추가·수정한 사양은 신청서 콤보박스·명세서에 실시간 반영됩니다. 목록은 품목명
+                  가나다순(동일 품목은 규격순)입니다.
+                </p>
+                <DeptAssigneeLine
+                  editorNames={editorNames}
+                  label="👤 편집 권한자"
+                  popupLabel="편집 권한자"
+                  showIcon={false}
+                />
               </div>
-              <button type="button" onClick={() => setIsPlateModalOpen(false)} className="bg-slate-800 hover:bg-slate-700 text-white font-medium px-4 py-2 rounded-xl text-xs transition-all active:scale-95">닫기 ✕</button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsPlateModalOpen(false);
+                  setEditingPlateIndex(null);
+                  setNewPlate({ label: '', price: 0, size: '' });
+                }}
+                className="px-4 py-2 bg-slate-900 text-white font-black text-xs rounded-xl hover:bg-black shrink-0"
+              >
+                닫기
+              </button>
             </div>
-            <div className="p-8 overflow-y-auto flex-1 bg-slate-50/50">
-              <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-6">
-                <div className="border-b border-slate-100 pb-3">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="min-w-0 flex-1">
-                      <h4 className="text-sm font-medium text-slate-800">📊 단가 & 규격 마스터</h4>
-                      <p className="text-xs text-slate-400 mt-1">이곳에서 추가/수정한 품목 사양은 신청서 본문의 콤보박스와 미니 명세서 표에 실시간 연동됩니다.</p>
-                      <p className="text-[10px] text-slate-400 mt-1.5 leading-relaxed">
-                        목록은 등록순이 아니라 <span className="font-medium text-slate-500">품목명 가나다순</span>으로 정렬되며, 같은 품목명은 <span className="font-medium text-slate-500">규격순</span>으로 이어집니다.
-                      </p>
-                      <p className="text-[10px] text-slate-400 mt-1.5 leading-relaxed">
-                        ※「시드 항목 복구」는 LV_1만 가능하며, 누락·삭제분만 다시 채우고 기존 단가·명칭은 유지합니다.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={!canDeleteLv1Cert}
-                      title={
-                        !canDeleteLv1Cert
-                          ? 'LV_1 권한 필요'
-                          : '시드 기본 품목 중 없거나 비활성인 항목만 추가/재활성'
-                      }
-                      onClick={handleRestoreSeedPlates}
-                      className={`shrink-0 text-[10px] font-medium px-3 py-2 rounded-xl border transition-all active:scale-95 ${
-                        canDeleteLv1Cert
-                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
-                          : DISABLED_ACTION_BTN
-                      }`}
-                    >
-                      시드 항목 복구(LV_1)
-                    </button>
-                  </div>
-                </div>
-                <div className="flex gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200 items-end">
-                  <div className="flex-1">
-                    <label className="text-[10px] font-medium text-slate-400 block mb-1">신규 품목 명칭</label>
-                    <input type="text" placeholder="예: 현판 A형" value={newPlate.label} onChange={(e) => setNewPlate({ ...newPlate, label: e.target.value })} className="w-full bg-white border border-slate-200 text-slate-800 rounded-xl p-3 text-xs font-medium outline-none focus:border-blue-500" />
-                  </div>
-                  <div className="flex-1">
-                    <label className="text-[10px] font-medium text-slate-400 block mb-1">규격</label>
-                    <input type="text" placeholder="ex: 400*300" value={newPlate.size} onChange={(e) => setNewPlate({ ...newPlate, size: e.target.value })} className="w-full bg-white border border-slate-200 text-slate-800 rounded-xl p-3 text-xs font-medium outline-none focus:border-blue-500" />
-                  </div>
-                  <div className="w-32 shrink-0">
-                    <label className="text-[10px] font-medium text-slate-400 block mb-1">공급가 (원 · VAT별도)</label>
-                    <input type="number" placeholder="0" value={newPlate.price || ''} onChange={(e) => setNewPlate({ ...newPlate, price: Number(e.target.value) })} className="w-full bg-white border border-slate-200 text-slate-800 rounded-xl p-3 text-xs font-mono outline-none focus:border-blue-500" />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleAddPlateMaster}
-                    className="font-medium px-4 py-2.5 text-xs rounded-xl transition-all shadow-md active:scale-95 shrink-0 bg-blue-600 hover:bg-blue-500 text-white"
-                  >
-                    + 신규 등록
-                  </button>
-                </div>
-                <div className="space-y-3 max-h-[400px] overflow-y-auto pr-1">
-                  {plateMasterList.map((p, idx) => (
-                    <div key={p.code} className="p-4 rounded-xl border bg-white border-slate-200 hover:border-blue-300 transition-all shadow-sm">
-                      <div className="flex justify-between items-center mb-2 gap-4">
-                        <span className="font-medium text-sm text-slate-800 truncate flex-1">📍 {p.label}</span>
-                        <div className="flex gap-2 shrink-0">
-                          <button
-                            type="button"
-                            disabled={!canEdit}
-                            title={!canEdit ? '편집 권한 필요' : undefined}
-                            onClick={() => {
-                              if (!canEdit) return alertNoEditPermission();
-                              setEditingPlateIndex(editingPlateIndex === idx ? null : idx);
-                            }}
-                            className={`text-[10px] px-3 py-1.5 rounded-lg font-medium border ${
-                              canEdit
-                                ? 'text-slate-500 hover:text-slate-800 bg-slate-100 border-slate-200'
-                                : DISABLED_ACTION_BTN
-                            }`}
-                          >
-                            {editingPlateIndex === idx ? '닫기' : '수정(Edit)'}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={
-                              !(isSeedPlateCode(p.code) ? canDeleteLv1Cert : canEdit)
-                            }
-                            title={
-                              isSeedPlateCode(p.code) && !canDeleteLv1Cert
-                                ? '시드 품목 삭제는 LV_1 권한 필요'
-                                : !canEdit
-                                  ? '편집 권한 필요'
-                                  : undefined
-                            }
-                            onClick={() => handleIdDeletePlate(p.code)}
-                            className={`text-[10px] px-3 py-1.5 rounded-lg font-medium border ${
-                              (isSeedPlateCode(p.code) ? canDeleteLv1Cert : canEdit)
-                                ? 'text-red-500 hover:text-red-700 bg-slate-100 border-slate-200'
-                                : DISABLED_ACTION_BTN
-                            }`}
-                          >
-                            {isSeedPlateCode(p.code) ? '삭제(LV_1)' : '삭제(Edit)'}
-                          </button>
-                        </div>
-                      </div>
-                      {editingPlateIndex === idx ? (
-                        <div className="flex gap-3 pt-3 animate-fade-in border-t border-slate-100 mt-2 items-end">
-                          <div className="flex-1">
-                            <label className="text-[10px] font-medium text-slate-400 block mb-1">공급가액 (원 · VAT별도)</label>
-                            <input type="number" value={p.price} onChange={(e) => {
-                              const updated = [...plateMasterList]; updated[idx] = { ...updated[idx], price: Number(e.target.value) }; setPlateMasterList(updated);
-                            }} className="w-full bg-slate-50 border border-slate-300 text-blue-600 font-mono font-medium rounded-lg p-2.5 text-xs outline-none" />
-                          </div>
-                          <div className="flex-1">
-                            <label className="text-[10px] font-medium text-slate-400 block mb-1">규격 수정 (mm)</label>
-                            <input type="text" value={p.size} onChange={(e) => {
-                              const updated = [...plateMasterList]; updated[idx] = { ...updated[idx], size: e.target.value }; setPlateMasterList(updated);
-                            }} className="w-full bg-slate-50 border border-slate-300 text-slate-800 font-medium rounded-lg p-2.5 text-xs outline-none" />
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => handleSavePlateRow(plateMasterList[idx])}
-                            className="shrink-0 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-medium rounded-lg"
-                          >
-                            DB 저장
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="flex justify-between text-xs text-slate-500 font-mono border-t border-slate-100 pt-2 mt-1">
-                          <span className="bg-slate-50 px-2 py-1 rounded font-medium">규격: {p.size}</span>
-                          <span className="bg-blue-50 text-blue-700 px-2 py-1 rounded font-medium">💵 공급단가: {p.price.toLocaleString()}원 (VAT별도)</span>
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
+
+            <div className="flex flex-wrap gap-2 items-end p-4 rounded-2xl border bg-slate-50 border-slate-200 shrink-0">
+              <div className="flex-1 min-w-[140px]">
+                <label className="block text-[10px] font-black text-slate-500 mb-1 ml-1">
+                  품목명
+                </label>
+                <input
+                  type="text"
+                  placeholder="예: 현판 A형"
+                  value={newPlate.label}
+                  onChange={(e) => setNewPlate({ ...newPlate, label: e.target.value })}
+                  className="w-full p-2 border border-slate-300 rounded-lg text-xs font-bold outline-none bg-white focus:border-indigo-400"
+                />
               </div>
+              <div className="flex-1 min-w-[120px]">
+                <label className="block text-[10px] font-black text-slate-500 mb-1 ml-1">
+                  규격
+                </label>
+                <input
+                  type="text"
+                  placeholder="예: 400*300"
+                  value={newPlate.size}
+                  onChange={(e) => setNewPlate({ ...newPlate, size: e.target.value })}
+                  className="w-full p-2 border border-slate-300 rounded-lg text-xs font-bold outline-none bg-white focus:border-indigo-400"
+                />
+              </div>
+              <div className="w-36 shrink-0">
+                <label className="block text-[10px] font-black text-slate-500 mb-1 ml-1">
+                  공급가 (VAT별도)
+                </label>
+                <input
+                  type="number"
+                  placeholder="0"
+                  value={newPlate.price || ''}
+                  onChange={(e) =>
+                    setNewPlate({ ...newPlate, price: Number(e.target.value) })
+                  }
+                  className="w-full p-2 border border-slate-300 rounded-lg text-xs font-mono font-bold outline-none bg-white focus:border-indigo-400"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={handleAddPlateMaster}
+                className="px-5 py-2 h-[34px] bg-indigo-600 text-white font-black text-xs rounded-lg hover:bg-indigo-700 shadow-sm"
+              >
+                신규 등록
+              </button>
+            </div>
+
+            <div className="max-h-80 overflow-y-auto border border-slate-200 rounded-2xl isolate flex-1 min-h-0">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-100 text-slate-600 font-black sticky top-0 z-10 shadow-[0_1px_0_0_rgb(226,232,240)]">
+                  <tr>
+                    <th className="py-2 px-3 pl-4 bg-slate-100">품목명</th>
+                    <th className="py-2 px-3 bg-slate-100">규격</th>
+                    <th className="py-2 px-3 bg-slate-100 whitespace-nowrap">
+                      공급가 (VAT별도)
+                    </th>
+                    <th className="py-2 px-3 text-center pr-4 bg-slate-100">제어</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 font-bold text-slate-700">
+                  {plateMasterList.map((p, idx) => {
+                    const isEditing = editingPlateIndex === idx;
+                    return (
+                      <tr
+                        key={p.code}
+                        className={`hover:bg-slate-50 ${isEditing ? 'bg-amber-50/40' : ''}`}
+                      >
+                        <td className="py-1.5 px-3 pl-4 font-black text-slate-900 whitespace-nowrap">
+                          {p.label}
+                        </td>
+                        <td className="py-1.5 px-3">
+                          {isEditing ? (
+                            <input
+                              type="text"
+                              value={p.size}
+                              onChange={(e) => {
+                                const updated = [...plateMasterList];
+                                updated[idx] = { ...updated[idx], size: e.target.value };
+                                setPlateMasterList(updated);
+                              }}
+                              className="w-full min-w-[100px] p-1.5 border border-slate-300 rounded-lg text-xs font-bold outline-none bg-white"
+                            />
+                          ) : (
+                            <span className="whitespace-nowrap">{p.size || '-'}</span>
+                          )}
+                        </td>
+                        <td className="py-1.5 px-3">
+                          {isEditing ? (
+                            <input
+                              type="number"
+                              value={p.price}
+                              onChange={(e) => {
+                                const updated = [...plateMasterList];
+                                updated[idx] = {
+                                  ...updated[idx],
+                                  price: Number(e.target.value),
+                                };
+                                setPlateMasterList(updated);
+                              }}
+                              className="w-28 p-1.5 border border-slate-300 rounded-lg text-xs font-mono font-bold outline-none bg-white"
+                            />
+                          ) : (
+                            <span className="font-mono whitespace-nowrap">
+                              {Number(p.price || 0).toLocaleString()}원
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-1.5 px-3 pr-4 text-center">
+                          <div className="flex justify-center gap-1 flex-wrap">
+                            {isEditing ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingPlateIndex(null)}
+                                  className="px-2.5 py-1 rounded-md text-[10px] border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                                >
+                                  취소
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleSavePlateRow(plateMasterList[idx])}
+                                  className="px-2.5 py-1 rounded-md text-[10px] border border-amber-300 bg-amber-500 text-white hover:bg-amber-600"
+                                >
+                                  저장
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={!canEdit}
+                                title={!canEdit ? '편집 권한 필요' : undefined}
+                                onClick={() => {
+                                  if (!canEdit) return alertNoEditPermission();
+                                  setEditingPlateIndex(idx);
+                                }}
+                                className={`px-2.5 py-1 rounded-md text-[10px] border ${
+                                  canEdit
+                                    ? 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                                    : DISABLED_ACTION_BTN
+                                }`}
+                              >
+                                수정(Edit)
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={
+                                !(isSeedPlateCode(p.code) ? canDeleteLv1Cert : canEdit)
+                              }
+                              title={
+                                isSeedPlateCode(p.code) && !canDeleteLv1Cert
+                                  ? '시드 품목 삭제는 LV_1 권한 필요'
+                                  : !canEdit
+                                    ? '편집 권한 필요'
+                                    : undefined
+                              }
+                              onClick={() => handleIdDeletePlate(p.code)}
+                              className={`px-2.5 py-1 rounded-md text-[10px] border ${
+                                (isSeedPlateCode(p.code) ? canDeleteLv1Cert : canEdit)
+                                  ? 'border-rose-200 text-rose-600 hover:bg-rose-50'
+                                  : DISABLED_ACTION_BTN
+                              }`}
+                            >
+                              {isSeedPlateCode(p.code) ? '삭제(LV_1)' : '삭제'}
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {plateMasterList.length === 0 && (
+                    <tr>
+                      <td colSpan={4} className="p-6 text-center text-slate-400">
+                        등록된 품목이 없습니다.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 shrink-0">
+              <p className="text-[10px] text-slate-400 font-bold leading-relaxed max-w-xl">
+                ※ 시드 항목 복구는 LV_1만 가능하며, 누락·삭제분만 다시 채우고 기존 단가·명칭은
+                유지합니다.
+              </p>
+              <button
+                type="button"
+                disabled={!canDeleteLv1Cert}
+                title={
+                  !canDeleteLv1Cert
+                    ? 'LV_1 권한 필요'
+                    : '시드 기본 품목 중 없거나 비활성인 항목만 추가/재활성'
+                }
+                onClick={handleRestoreSeedPlates}
+                className={`px-3 py-2 text-[10px] font-black rounded-xl border shrink-0 ${
+                  canDeleteLv1Cert
+                    ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                    : DISABLED_ACTION_BTN
+                }`}
+              >
+                시드 항목 복구(LV_1)
+              </button>
             </div>
           </div>
         </div>

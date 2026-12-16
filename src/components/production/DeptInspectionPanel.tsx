@@ -7,8 +7,7 @@ import * as XLSX from 'xlsx';
 import { getKSTDateString, getKSTNowYearMonth, getKSTYearMonthParts } from '@/utils/dateUtils';
 import LoadingState from '@/components/common/LoadingState';
 import WindowedPagination from '@/components/common/WindowedPagination';
-import { isSystemLv1User, resolveInterfaceEditState } from '@/lib/permission-utils';
-import { isSeedVendor } from '@/lib/production-seed-vendors';
+import { resolveInterfaceEditState } from '@/lib/permission-utils';
 import ProductionRequestDetailModal from '@/components/production/ProductionRequestDetailModal';
 import DeptAssigneeLine, { useDeptAssignees } from '@/components/common/DeptAssigneeLine';
 import {
@@ -117,14 +116,6 @@ type MailSettingsState = {
   subjectTemplate: string;
   bodyTemplate: string;
 };
-
-const EMPTY_VENDOR_FORM: {
-  id?: string;
-  label: string;
-  managerName: string;
-  email: string;
-  items: string;
-} = { label: '', managerName: '', email: '', items: '' };
 
 function formatQuantityUnit(item: BatchItem) {
   if (item.category === 'JEBON') return '부';
@@ -294,9 +285,6 @@ export default function DeptInspectionPanel() {
     subjectTemplate: string;
     bodyTemplate: string;
   } | null>(null);
-  const [isVendorModalOpen, setIsVendorModalOpen] = useState(false);
-  const [vendorForm, setVendorForm] = useState(EMPTY_VENDOR_FORM);
-
   const [dispatchModalBatch, setDispatchModalBatch] = useState<OrderBatch | null>(null);
   const [dispatchDateInput, setDispatchDateInput] = useState<string>('');
   const [dispatchSubmitting, setDispatchSubmitting] = useState(false);
@@ -327,6 +315,14 @@ export default function DeptInspectionPanel() {
   const [fileBundleBusyId, setFileBundleBusyId] = useState<string | null>(null);
   /** 그룹웨어 메일 바로가기: 본문 복사 + 발주파일 다운로드 */
   const [mailOpenBusy, setMailOpenBusy] = useState(false);
+  /** 수령완료(또는 직발송으로 묶음 VERIFIED) 후 명세대조 이관 여부 확인 */
+  const [settlementOfferBatch, setSettlementOfferBatch] = useState<OrderBatch | null>(null);
+  /** 발주확정(송부완료) 취소 여부 확인 */
+  const [cancelDispatchBatch, setCancelDispatchBatch] = useState<OrderBatch | null>(null);
+  const [cancelDispatchBusy, setCancelDispatchBusy] = useState(false);
+  /** 관리액션 · 발주확정 전 신청대기판 복구 확인 */
+  const [restoreBatchOffer, setRestoreBatchOffer] = useState<OrderBatch | null>(null);
+  const [restoreBatchBusy, setRestoreBatchBusy] = useState(false);
 
   /** 원문검수 공정 액션: Interface Edit 있을 때만 (없으면 버튼 회색) */
   const canAct = useMemo(() => {
@@ -334,7 +330,6 @@ export default function DeptInspectionPanel() {
     return resolveInterfaceEditState(currentUser, interfaceConfig).isEditor;
   }, [currentUser, interfaceConfig]);
   const { editorNames } = useDeptAssignees(MENU_PATH);
-  const canDeleteLv1 = useMemo(() => isSystemLv1User(currentUser), [currentUser]);
 
   const fetchMailSettings = useCallback(async () => {
     try {
@@ -759,7 +754,7 @@ export default function DeptInspectionPanel() {
     return true;
   };
 
-  const handleCancelBatch = async (batch: OrderBatch) => {
+  const openRestoreBatchOffer = (batch: OrderBatch) => {
     if (batch.status === PRODUCTION_STATUS.VERIFIED) {
       return alert('수령완료된 묶음은 신청대기판으로 되돌릴 수 없습니다. (보관함 이동 대상)');
     }
@@ -769,13 +764,18 @@ export default function DeptInspectionPanel() {
         '발주메일 송부완료(발주확정) 상태에서는 신청대기판으로 되돌릴 수 없습니다.\n날짜 옆 케밥으로 송부완료를 먼저 취소해 주세요.'
       );
     }
-    if (
-      !confirm(
-        `[${formatBatchNo(batch.id)}] 묶음을 해제하고 소속 건을 신청대기판으로 되돌릴까요?`
-      )
-    ) {
-      return;
-    }
+    setRestoreBatchOffer(batch);
+  };
+
+  const dismissRestoreBatchOffer = () => {
+    if (restoreBatchBusy) return;
+    setRestoreBatchOffer(null);
+  };
+
+  const confirmRestoreBatchOffer = async () => {
+    const batch = restoreBatchOffer;
+    if (!batch || restoreBatchBusy) return;
+    setRestoreBatchBusy(true);
     try {
       const res = await fetch('/api/production/custom/dept-master/inspection', {
         method: 'POST',
@@ -787,10 +787,12 @@ export default function DeptInspectionPanel() {
         alert(data.message || '신청대기판 복구에 실패했습니다.');
         return;
       }
-      alert(data.message || '신청대기판으로 되돌렸습니다.');
+      setRestoreBatchOffer(null);
       await fetchData();
     } catch {
       alert('서버와 통신할 수 없습니다.');
+    } finally {
+      setRestoreBatchBusy(false);
     }
   };
 
@@ -841,19 +843,107 @@ export default function DeptInspectionPanel() {
         dispatchDateInput.trim()
       );
       if (ok) {
+        const batchId = dispatchModalBatch.id;
         setDispatchModalBatch(null);
-        await fetchData();
+        const rows = await fetchData();
+        /** 고객사 직발송만으로 묶음이 수령완료(VERIFIED)가 된 경우도 동일 팝업 */
+        offerSettlementAfterReceive(batchId, rows);
       }
     } finally {
       setDispatchSubmitting(false);
     }
   };
 
-  const handleCancelDispatch = async (batch: OrderBatch) => {
-    if (!canAct) return;
-    if (!confirm('발주메일 송부완료를 취소하시겠습니까?\n송부완료 버튼이 다시 활성화됩니다.')) {
+  const getBatchReceivedCancelableItems = (batch: OrderBatch) =>
+    (batch.items || []).filter(
+      (item) =>
+        item.status === PRODUCTION_STATUS.VERIFIED &&
+        !isCustomerDirectShip(item) &&
+        isVendorDispatched(item.options || {})
+    );
+
+  const handleCancelReceive = async (item: BatchItem) => {
+    if (
+      !confirm(
+        `[${item.postNumber}] 수령완료를 취소할까요?\n발주확정 상태(수령대기)로 돌아갑니다.`
+      )
+    ) {
       return;
     }
+    try {
+      const res = await fetch('/api/production/custom/dept-master/inspection', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'cancel-receive', requestId: item.id }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(data.message || '수령취소에 실패했습니다.');
+        return;
+      }
+      await fetchData();
+    } catch {
+      alert('서버와 통신할 수 없습니다.');
+    }
+  };
+
+  const handleCancelReceiveAll = async (batch: OrderBatch) => {
+    const targets = getBatchReceivedCancelableItems(batch);
+    if (targets.length === 0) {
+      return alert('수령취소할 건이 없습니다.');
+    }
+    if (
+      !confirm(
+        `[${formatBatchNo(batch.id)}] 수령완료 ${targets.length}건을 취소할까요?\n발주확정(수령대기) 상태로 돌아갑니다.`
+      )
+    ) {
+      return;
+    }
+    try {
+      let ok = 0;
+      for (const item of targets) {
+        const res = await fetch('/api/production/custom/dept-master/inspection', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'cancel-receive', requestId: item.id }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          alert(
+            data.message ||
+              `[${item.postNumber}] 수령취소 실패 (${ok}/${targets.length}건만 처리됨)`
+          );
+          await fetchData();
+          return;
+        }
+        ok += 1;
+      }
+      await fetchData();
+    } catch {
+      alert('서버와 통신할 수 없습니다.');
+      await fetchData();
+    }
+  };
+
+  const openCancelDispatchOffer = (batch: OrderBatch) => {
+    const received = getBatchReceivedCancelableItems(batch);
+    if (received.length > 0) {
+      return alert(
+        `수령완료된 건이 ${received.length}건 있습니다.\n물품수령검수에서 「수령취소」 후 발주확정을 취소해 주세요.`
+      );
+    }
+    setCancelDispatchBatch(batch);
+  };
+
+  const dismissCancelDispatchOffer = () => {
+    if (cancelDispatchBusy) return;
+    setCancelDispatchBatch(null);
+  };
+
+  const confirmCancelDispatchOffer = async () => {
+    const batch = cancelDispatchBatch;
+    if (!batch || cancelDispatchBusy) return;
+    setCancelDispatchBusy(true);
     try {
       const res = await fetch('/api/production/custom/dept-master/inspection', {
         method: 'POST',
@@ -868,9 +958,12 @@ export default function DeptInspectionPanel() {
         alert(data.message || '송부완료 취소에 실패했습니다.');
         return;
       }
+      setCancelDispatchBatch(null);
       await fetchData();
     } catch {
       alert('서버와 통신할 수 없습니다.');
+    } finally {
+      setCancelDispatchBusy(false);
     }
   };
 
@@ -912,21 +1005,20 @@ export default function DeptInspectionPanel() {
     }
   };
 
-  /** 수령 전부 묶음이 VERIFIED면 확인 후 명세대조 이관 */
-  const offerSettlementAfterReceive = async (
-    batchId: string,
-    rows: OrderBatch[]
-  ) => {
-    if (!canAct || !batchId) return;
+  /** 수령 전부(고객사 직발송 포함) 묶음이 VERIFIED면 중앙 팝업으로 이관 여부 확인 */
+  const offerSettlementAfterReceive = (batchId: string, rows: OrderBatch[]) => {
+    if (!batchId) return;
     const batch = rows.find((b) => b.id === batchId);
     if (!batch || batch.status !== PRODUCTION_STATUS.VERIFIED) return;
-    if (
-      !confirm(
-        '물건수령이 완료되었습니다.\n명세대조로 이관합니다.'
-      )
-    ) {
-      return;
-    }
+    setSettlementOfferBatch(batch);
+  };
+
+  const dismissSettlementOffer = () => setSettlementOfferBatch(null);
+
+  const confirmSettlementOffer = async () => {
+    const batch = settlementOfferBatch;
+    if (!batch || !canAct) return;
+    setSettlementOfferBatch(null);
     await handleArchiveBatch(batch, { skipConfirm: true });
   };
 
@@ -1229,18 +1321,22 @@ export default function DeptInspectionPanel() {
 
   const openEmailModal = (batch: OrderBatch) => {
     setEmailBatch(batch);
-    const batchVendorNames = (batch.vendors || []).map((v) => String(v || '').trim()).filter(Boolean);
+    /** 신청폼에서 저장한 업체(라벨 또는 id)를 그대로 사용 — 메일에서 재선택하지 않음 */
+    const batchVendorKeys = (batch.vendors || [])
+      .map((v) => String(v || '').trim())
+      .filter(Boolean);
     const matched =
-      vendors.find((v) => batchVendorNames.includes(v.label)) ||
+      vendors.find((v) => batchVendorKeys.includes(v.id)) ||
+      vendors.find((v) => batchVendorKeys.includes(v.label)) ||
       vendors.find((v) =>
-        batchVendorNames.some((name) => name.includes(v.label) || v.label.includes(name))
+        batchVendorKeys.some((key) => key.includes(v.label) || v.label.includes(key))
       ) ||
-      vendors[0];
+      null;
     setSelectedVendorId(matched?.id || '');
   };
 
   const activeVendor = useMemo(
-    () => vendors.find((v) => v.id === selectedVendorId) || vendors[0] || null,
+    () => vendors.find((v) => v.id === selectedVendorId) || null,
     [vendors, selectedVendorId]
   );
 
@@ -1343,9 +1439,9 @@ export default function DeptInspectionPanel() {
       );
       window.open(url, '_blank', 'noopener,noreferrer');
 
-      // 메일 바로가기와 함께 발주메일 송부완료(오늘) 처리
+      // 메일 바로가기와 함께 발주메일 송부완료(오늘) 처리 — 미리보기 모달은 Access 허용
       const { allDispatched: alreadySent } = getBatchDispatchState(batchForMail);
-      if (!alreadySent && canAct) {
+      if (!alreadySent) {
         const ok = await confirmDispatchBatch(
           batchForMail.id,
           getKSTDateString(),
@@ -1353,10 +1449,11 @@ export default function DeptInspectionPanel() {
         );
         if (ok) {
           notes.push('발주메일 송부완료로 기록했습니다. (오늘 날짜)');
-          await fetchData();
+          const rows = await fetchData();
+          offerSettlementAfterReceive(batchForMail.id, rows);
         } else {
           notes.push(
-            '발주메일 송부완료 자동 기록에 실패했습니다. 「→발주메일 송부완료」로 다시 처리해 주세요.'
+            '발주메일 송부완료 자동 기록에 실패했습니다. 「→발주메일 송부 · 발주완료」로 다시 처리해 주세요.'
           );
         }
       }
@@ -1442,114 +1539,6 @@ export default function DeptInspectionPanel() {
     }
   };
 
-  const handleCreateVendor = async () => {
-    if (!vendorForm.label.trim()) return alert('업체명을 입력하세요.');
-    if (!lockedCategory) {
-      return alert('라인 정보가 없습니다. 페이지를 새로고침해 주세요.');
-    }
-    try {
-      const res = await fetch('/api/production/custom/admin/vendors', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          label: vendorForm.label.trim(),
-          managerName: vendorForm.managerName.trim(),
-          email: vendorForm.email.trim(),
-          items: vendorForm.items.trim(),
-          category: lockedCategory,
-        }),
-      });
-      const payload = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(payload.message || '등록 실패');
-      const saved = payload.data || payload;
-      const next: ProductionVendor = {
-        id: String(saved.id),
-        label: String(saved.label || vendorForm.label),
-        managerName: String(saved.managerName || ''),
-        email: String(saved.email || ''),
-        items: String(saved.items || ''),
-        contact: String(saved.contact || ''),
-      };
-      setVendors((prev) =>
-        [...prev, next].sort((a, b) => a.label.localeCompare(b.label, 'ko'))
-      );
-      setSelectedVendorId(next.id);
-      setVendorForm(EMPTY_VENDOR_FORM);
-    } catch (error: any) {
-      alert(error.message || '등록 실패');
-    }
-  };
-
-  const handleUpdateVendor = async () => {
-    if (!vendorForm.id) return;
-    if (!vendorForm.label.trim()) return alert('업체명을 입력하세요.');
-    try {
-      const res = await fetch('/api/production/custom/admin/vendors', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          id: vendorForm.id,
-          label: vendorForm.label.trim(),
-          managerName: vendorForm.managerName.trim(),
-          email: vendorForm.email.trim(),
-          items: vendorForm.items.trim(),
-          category: lockedCategory || undefined,
-        }),
-      });
-      const payload = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(payload.message || '수정 실패');
-      const saved = payload.data || payload;
-      setVendors((prev) =>
-        prev
-          .map((v) =>
-            v.id === vendorForm.id
-              ? {
-                  ...v,
-                  label: String(saved.label || vendorForm.label),
-                  managerName: String(saved.managerName || ''),
-                  email: String(saved.email || ''),
-                  items: String(saved.items || ''),
-                }
-              : v
-          )
-          .sort((a, b) => a.label.localeCompare(b.label, 'ko'))
-      );
-      setVendorForm(EMPTY_VENDOR_FORM);
-      alert('업체 정보가 성공적으로 수정되었습니다.');
-    } catch (error: any) {
-      alert(error.message || '수정 실패');
-    }
-  };
-
-  const handleDeleteVendor = async (vendor: ProductionVendor) => {
-    if (isSeedVendor(vendor)) {
-      if (!canDeleteLv1) return alert('시드 업체 삭제는 LV_1만 가능합니다.');
-    }
-    if (
-      !confirm(
-        `[${vendor.label}] 업체를 삭제할까요?\n발주 이력은 그대로 남습니다.`
-      )
-    ) {
-      return;
-    }
-    try {
-      const res = await fetch(
-        `/api/production/custom/admin/vendors?id=${encodeURIComponent(vendor.id)}`,
-        { method: 'DELETE' }
-      );
-      const payload = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(payload.message || '삭제 실패');
-      const remain = vendors.filter((item) => item.id !== vendor.id);
-      setVendors(remain);
-      if (selectedVendorId === vendor.id) {
-        setSelectedVendorId(remain[0]?.id || '');
-      }
-      if (vendorForm.id === vendor.id) setVendorForm(EMPTY_VENDOR_FORM);
-    } catch (error: any) {
-      alert(error.message || '삭제 실패');
-    }
-  };
-
   const showGroupwareStep = activeCategory === 'OFFICE_SUPPLIES';
   const quotePrepColSpan = showGroupwareStep ? 2 : 1;
   const orderDispatchColSpan = 2;
@@ -1601,7 +1590,7 @@ export default function DeptInspectionPanel() {
                       <span className="font-black">[물품수령검수]</span>를 클릭합니다.
                     </li>
                     <li>
-                      <span className="font-black">[명세대조 이동]</span> 처리합니다. (이동 시
+                      <span className="font-black">[명세대조로 이관하기]</span> 처리합니다. (이동 시
                       관리자와 정보 공유됨)
                     </li>
                   </ol>
@@ -1859,36 +1848,16 @@ export default function DeptInspectionPanel() {
                     </th>
                   ) : null}
                   <th className="h-12 px-1 text-center">
-                    <div className="flex flex-col items-center justify-center gap-0.5 leading-tight">
-                      <span className="whitespace-nowrap">메일 바로가기</span>
-                      <span className="text-[10px] font-medium text-indigo-700/80 normal-case tracking-normal whitespace-nowrap">
-                        (그룹웨어 메일 활용)
-                      </span>
-                    </div>
+                    <span className="whitespace-nowrap">그룹웨어 메일 바로가기</span>
                   </th>
                   <th className="h-12 px-1 text-center border-r border-slate-300">
-                    <div className="flex flex-col items-center justify-center gap-0.5 leading-tight">
-                      <span className="whitespace-nowrap">발주확정일</span>
-                      <span className="text-[10px] font-medium text-indigo-700/80 normal-case tracking-normal whitespace-nowrap">
-                        (메일 송부일)
-                      </span>
-                    </div>
+                    <span className="whitespace-nowrap">발주확정</span>
                   </th>
                   <th className="h-12 px-1 text-center">
-                    <div className="flex flex-col items-center justify-center gap-0.5 leading-tight">
-                      <span className="whitespace-nowrap">수령 검수</span>
-                      <span className="text-[10px] font-medium text-indigo-700/80 normal-case tracking-normal whitespace-nowrap">
-                        (물품 수령 확인)
-                      </span>
-                    </div>
+                    <span className="whitespace-nowrap">물품수령검수</span>
                   </th>
                   <th className="h-12 px-1 text-center border-r border-slate-300">
-                    <div className="flex flex-col items-center justify-center gap-0.5 leading-tight">
-                      <span className="whitespace-nowrap">명세대조 이동</span>
-                      <span className="text-[10px] font-medium text-indigo-700/80 normal-case tracking-normal whitespace-nowrap">
-                        (수령 완료 후)
-                      </span>
-                    </div>
+                    <span className="whitespace-nowrap">명세대조 이동(Edit)</span>
                   </th>
                   <th className="h-12 px-1 text-center" title="보조 관리 액션">
                     <span className="sr-only">관리 메뉴</span>
@@ -2042,17 +2011,16 @@ export default function DeptInspectionPanel() {
                               </span>
                               <button
                                 type="button"
-                                disabled={!canAct}
-                                title="발주메일 송부완료 취소"
+                                title={
+                                  getBatchReceivedCancelableItems(batch).length > 0
+                                    ? '수령완료를 먼저 취소한 뒤 발주확정을 취소할 수 있습니다'
+                                    : '발주메일 송부완료 취소'
+                                }
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  void handleCancelDispatch(batch);
+                                  openCancelDispatchOffer(batch);
                                 }}
-                                className={`inline-flex items-center justify-center w-7 h-7 rounded-lg transition-colors ${
-                                  canAct
-                                    ? 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
-                                    : 'text-slate-300 cursor-not-allowed'
-                                }`}
+                                className="inline-flex items-center justify-center w-7 h-7 rounded-lg transition-colors text-slate-500 hover:bg-slate-100 hover:text-slate-800"
                               >
                                 <svg
                                   viewBox="0 0 20 20"
@@ -2069,16 +2037,11 @@ export default function DeptInspectionPanel() {
                           ) : (
                             <button
                               type="button"
-                              disabled={!canAct}
-                              title={undefined}
                               onClick={() => openDispatchModal(batch)}
-                              className={`${rowActionBtnBase} ${
-                                canAct
-                                  ? 'bg-blue-600 hover:bg-blue-700 text-white'
-                                  : DISABLED_ACTION_BTN
-                              }`}
+                              title="발주메일 송부완료(발주확정) — 메일 바로가기와 동일"
+                              className={`${rowActionBtnBase} bg-blue-600 hover:bg-blue-700 text-white`}
                             >
-                              →발주메일 송부완료
+                              →발주메일 송부 · 발주완료
                             </button>
                           )}
                         </td>
@@ -2152,7 +2115,7 @@ export default function DeptInspectionPanel() {
                                   : DISABLED_ACTION_BTN
                               }`}
                             >
-                              →명세대조로 보내기
+                              →명세대조로 이관하기
                             </button>
                           ) : (
                             <span className="font-medium text-slate-300">—</span>
@@ -2162,7 +2125,7 @@ export default function DeptInspectionPanel() {
                           <button
                             type="button"
                             disabled={!canAct}
-                            title={!canAct ? '처리 권한 필요' : '더보기'}
+                            title={!canAct ? '편집 권한(Edit)이 필요합니다.' : '더보기'}
                             onClick={(e) => {
                               if (!canAct) return;
                               const r = (e.currentTarget as HTMLButtonElement).getBoundingClientRect();
@@ -2220,32 +2183,47 @@ export default function DeptInspectionPanel() {
                             <td className="h-11 px-1 py-1 text-center align-middle">
                               {(() => {
                                 const receivable = getBatchReceivableOfficeItems(batch);
-                                const canBulk =
-                                  canAct && allDispatched && receivable.length > 0;
+                                const cancelable = getBatchReceivedCancelableItems(batch);
+                                const canBulk = allDispatched && receivable.length > 0;
                                 return (
-                                  <button
-                                    type="button"
-                                    disabled={!canBulk}
-                                    title={
-                                      !allDispatched
-                                        ? '발주확정을 먼저 해 주세요'
-                                        : receivable.length === 0
-                                          ? '수령 대기 품목이 없습니다'
-                                          : `미수령 ${receivable.length}건 일괄 수령확정`
-                                    }
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      void handleConfirmReceiveAllOffice(batch);
-                                    }}
-                                    className={`px-2.5 py-1.5 text-[10px] font-medium rounded-lg transition-colors whitespace-nowrap ${
-                                      canBulk
-                                        ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                                        : DISABLED_ACTION_BTN
-                                    }`}
-                                  >
-                                    일괄 수령확정
-                                    {receivable.length > 0 ? `(${receivable.length})` : ''}
-                                  </button>
+                                  <div className="inline-flex flex-col items-center gap-0.5">
+                                    <button
+                                      type="button"
+                                      disabled={!canBulk}
+                                      title={
+                                        !allDispatched
+                                          ? '발주확정을 먼저 해 주세요'
+                                          : receivable.length === 0
+                                            ? '수령 대기 품목이 없습니다'
+                                            : `미수령 ${receivable.length}건 일괄 수령확정`
+                                      }
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void handleConfirmReceiveAllOffice(batch);
+                                      }}
+                                      className={`px-2.5 py-1.5 text-[10px] font-medium rounded-lg transition-colors whitespace-nowrap ${
+                                        canBulk
+                                          ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                                          : DISABLED_ACTION_BTN
+                                      }`}
+                                    >
+                                      일괄 수령확정
+                                      {receivable.length > 0 ? `(${receivable.length})` : ''}
+                                    </button>
+                                    {cancelable.length > 0 ? (
+                                      <button
+                                        type="button"
+                                        title={`수령완료 ${cancelable.length}건 일괄 수령취소`}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          void handleCancelReceiveAll(batch);
+                                        }}
+                                        className="px-2 py-1 text-[10px] font-medium rounded-lg whitespace-nowrap text-slate-600 border border-slate-200 hover:bg-slate-100"
+                                      >
+                                        일괄 수령취소({cancelable.length})
+                                      </button>
+                                    ) : null}
+                                  </div>
                                 );
                               })()}
                             </td>
@@ -2263,48 +2241,62 @@ export default function DeptInspectionPanel() {
                             <td className="h-9 px-1 text-left whitespace-nowrap">신청일</td>
                             <td className="h-9 px-2 text-left border-r border-slate-300">
                               <div className="flex items-center justify-between gap-1.5 min-w-0">
-                                <span className="whitespace-nowrap">관리용 제목</span>
+                                <span className="whitespace-nowrap">원문확인</span>
                                 <span className="whitespace-nowrap shrink-0">신청자</span>
                               </div>
                             </td>
-                            <td className="h-9 px-2 text-center whitespace-nowrap border-r border-slate-300">
-                              원문확인
-                            </td>
-                            <td className="h-9 px-2 text-center text-slate-400">—</td>
-                            <td className="h-9 px-1 text-center text-slate-400 border-r border-slate-300">
-                              —
+                            <td
+                              colSpan={orderProgressColSpan}
+                              className="h-9 px-2 text-left border-r border-slate-300 whitespace-nowrap"
+                            >
+                              관리용 제목
                             </td>
                             <td className="h-9 px-1 text-center whitespace-nowrap align-middle">
                               <div className="inline-flex flex-col items-center gap-0.5 py-1">
-                                <span>수령검수</span>
+                                <span>물품수령검수</span>
                                 {(() => {
                                   const receivable = getBatchReceivableNonOfficeItems(batch);
-                                  const canBulk =
-                                    canAct && allDispatched && receivable.length > 0;
+                                  const cancelable = getBatchReceivedCancelableItems(batch);
+                                  const canBulk = allDispatched && receivable.length > 0;
                                   return (
-                                    <button
-                                      type="button"
-                                      disabled={!canBulk}
-                                      title={
-                                        !allDispatched
+                                    <>
+                                      <button
+                                        type="button"
+                                        disabled={!canBulk}
+                                        title={
+                                          !allDispatched
                                             ? '발주확정을 먼저 해 주세요'
                                             : receivable.length === 0
                                               ? '수령 대기 건이 없습니다'
                                               : `미수령 ${receivable.length}건 일괄 수령확정`
-                                      }
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        void handleConfirmReceiveAllNonOffice(batch);
-                                      }}
-                                      className={`px-2.5 py-1.5 text-[10px] font-medium rounded-lg transition-colors whitespace-nowrap ${
-                                        canBulk
-                                          ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                                          : DISABLED_ACTION_BTN
-                                      }`}
-                                    >
-                                      일괄 수령확정
-                                      {receivable.length > 0 ? `(${receivable.length})` : ''}
-                                    </button>
+                                        }
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          void handleConfirmReceiveAllNonOffice(batch);
+                                        }}
+                                        className={`px-2.5 py-1.5 text-[10px] font-medium rounded-lg transition-colors whitespace-nowrap ${
+                                          canBulk
+                                            ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                                            : DISABLED_ACTION_BTN
+                                        }`}
+                                      >
+                                        일괄 수령확정
+                                        {receivable.length > 0 ? `(${receivable.length})` : ''}
+                                      </button>
+                                      {cancelable.length > 0 ? (
+                                        <button
+                                          type="button"
+                                          title={`수령완료 ${cancelable.length}건 일괄 수령취소`}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            void handleCancelReceiveAll(batch);
+                                          }}
+                                          className="px-2 py-1 text-[10px] font-medium rounded-lg whitespace-nowrap text-slate-600 border border-slate-200 hover:bg-slate-100"
+                                        >
+                                          일괄 수령취소({cancelable.length})
+                                        </button>
+                                      ) : null}
+                                    </>
                                   );
                                 })()}
                               </div>
@@ -2396,15 +2388,36 @@ export default function DeptInspectionPanel() {
                                     <span className="text-[10px] font-medium text-slate-300 whitespace-nowrap">
                                       -
                                     </span>
-                                  ) : officeStats?.allReceived ? (
-                                    <span className="text-[10px] font-medium text-slate-800 whitespace-nowrap">
-                                      수령완료
-                                    </span>
+                                  ) : officeStats?.allReceived ||
+                                    item.status === PRODUCTION_STATUS.VERIFIED ? (
+                                    <div className="inline-flex flex-col items-center gap-0.5">
+                                      <span className="text-[10px] font-medium text-slate-800 whitespace-nowrap">
+                                        수령완료
+                                      </span>
+                                      {item.status === PRODUCTION_STATUS.VERIFIED ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => void handleCancelReceive(item)}
+                                          className="px-2 py-0.5 text-[10px] font-medium rounded-md whitespace-nowrap text-slate-500 border border-slate-200 hover:bg-slate-100"
+                                        >
+                                          수령취소
+                                        </button>
+                                      ) : null}
+                                    </div>
                                   ) : (
-                                    <span className="text-[10px] font-medium text-red-600 whitespace-nowrap">
-                                      수령 {officeStats?.receivedCount || 0}/
-                                      {officeStats?.lines.length || 0}
-                                    </span>
+                                    <div className="inline-flex flex-col items-center gap-0.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleConfirmReceive(item, batch)}
+                                        className="px-2.5 py-1 text-[10px] font-medium rounded-lg whitespace-nowrap transition-colors bg-emerald-50/80 text-emerald-700 border border-emerald-400 hover:bg-emerald-100"
+                                      >
+                                        수령확정
+                                      </button>
+                                      <span className="text-[9px] font-medium text-red-600 whitespace-nowrap">
+                                        {officeStats?.receivedCount || 0}/
+                                        {officeStats?.lines.length || 0}
+                                      </span>
+                                    </div>
                                   )}
                                 </td>
                                 <td className="px-2 text-center text-slate-300 border-r border-slate-300 bg-slate-50/80">
@@ -2583,42 +2596,38 @@ export default function DeptInspectionPanel() {
                                         }
                                         if (lineReceived) {
                                           return (
-                                            <button
-                                              type="button"
-                                              disabled={!canAct}
-                                              title={
-                                                '클릭 시 이 품목 수령 해제'
-                                              }
-                                              onClick={() =>
-                                                handleConfirmReceiveLine(item, line, false, batch)
-                                              }
-                                              className={`px-2.5 py-1 text-[10px] font-medium rounded-lg whitespace-nowrap ${
-                                                canAct
-                                                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100'
-                                                  : DISABLED_ACTION_BTN
-                                              }`}
-                                            >
-                                              ✓ 수령
-                                            </button>
+                                            <div className="inline-flex flex-col items-center gap-0.5">
+                                              <span className="text-[10px] font-medium text-slate-800 whitespace-nowrap">
+                                                수령완료
+                                              </span>
+                                              <button
+                                                type="button"
+                                                title="이 품목 수령취소"
+                                                onClick={() =>
+                                                  handleConfirmReceiveLine(
+                                                    item,
+                                                    line,
+                                                    false,
+                                                    batch
+                                                  )
+                                                }
+                                                className="px-2 py-0.5 text-[10px] font-medium rounded-md whitespace-nowrap text-slate-500 border border-slate-200 hover:bg-slate-100"
+                                              >
+                                                수령취소
+                                              </button>
+                                            </div>
                                           );
                                         }
                                         return (
                                           <button
                                             type="button"
-                                            disabled={!canAct}
-                                            title={
-                                              '이 품목 수령 체크'
-                                            }
+                                            title="이 품목 수령확정"
                                             onClick={() =>
                                               handleConfirmReceiveLine(item, line, true, batch)
                                             }
-                                            className={`px-2.5 py-1 text-[10px] font-medium rounded-lg whitespace-nowrap ${
-                                              canAct
-                                                ? 'bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-300'
-                                                : DISABLED_ACTION_BTN
-                                            }`}
+                                            className="px-2.5 py-1 text-[10px] font-medium rounded-lg whitespace-nowrap transition-colors bg-emerald-50/80 text-emerald-700 border border-emerald-400 hover:bg-emerald-100"
                                           >
-                                            수령
+                                            수령확정
                                           </button>
                                         );
                                       })()
@@ -2718,27 +2727,31 @@ export default function DeptInspectionPanel() {
                                             </span>
                                             <button
                                               type="button"
-                                              disabled={!canAct}
-                                              title={
-                                                '남은 품목 포함 전체 수령확정'
-                                              }
+                                              title="남은 품목 포함 전체 수령확정"
                                               onClick={() => handleConfirmReceive(item, batch)}
-                                              className={`px-2.5 py-1 text-[10px] font-medium rounded-lg whitespace-nowrap ${
-                                                canAct
-                                                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                                                  : DISABLED_ACTION_BTN
-                                              }`}
+                                              className="px-2.5 py-1 text-[10px] font-medium rounded-lg whitespace-nowrap bg-emerald-600 hover:bg-emerald-700 text-white"
                                             >
                                               전체 수령확정
                                             </button>
                                           </>
                                         ) : officeStats?.allReceived ? (
-                                          <span className="text-[10px] font-medium text-slate-800">
-                                            견적 {officeStats.lines.length}품목 수령완료
-                                            {item.status === PRODUCTION_STATUS.VERIFIED
-                                              ? ' · 신청건 수령확정됨'
-                                              : ''}
-                                          </span>
+                                          <div className="inline-flex flex-wrap items-center gap-2">
+                                            <span className="text-[10px] font-medium text-slate-800">
+                                              견적 {officeStats.lines.length}품목 수령완료
+                                              {item.status === PRODUCTION_STATUS.VERIFIED
+                                                ? ' · 신청건 수령확정됨'
+                                                : ''}
+                                            </span>
+                                            {item.status === PRODUCTION_STATUS.VERIFIED ? (
+                                              <button
+                                                type="button"
+                                                onClick={() => void handleCancelReceive(item)}
+                                                className="px-2 py-0.5 text-[10px] font-medium rounded-md whitespace-nowrap text-slate-500 border border-slate-200 hover:bg-slate-100"
+                                              >
+                                                수령취소
+                                              </button>
+                                            ) : null}
+                                          </div>
                                         ) : (
                                           <span className="text-[10px] font-medium text-slate-400">
                                             견적 {officeStats?.lines.length || 0}품목
@@ -2775,37 +2788,35 @@ export default function DeptInspectionPanel() {
                               </td>
                               <td
                                 className="px-2 text-left min-w-0 border-r border-slate-200 bg-slate-50/80"
-                                title={[item.title, item.userName]
-                                  .filter(Boolean)
-                                  .join(' / ')}
+                                title={item.userName || ''}
                               >
                                 <div className="flex items-center justify-between gap-1.5 min-w-0">
-                                  <span className="truncate min-w-0 flex-1 font-medium text-slate-800">
-                                    {item.title || '-'}
-                                  </span>
+                                  <div className="inline-flex items-center gap-1 min-w-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => setDetailItem(item)}
+                                      className="px-2 py-1 text-[10px] font-medium rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 shrink-0"
+                                    >
+                                      원문확인
+                                    </button>
+                                    <span className="text-[9px] font-medium text-slate-400 tabular-nums whitespace-nowrap">
+                                      {item.quantity}
+                                      {formatQuantityUnit(item)}
+                                    </span>
+                                  </div>
                                   <span className="shrink-0 max-w-[3.75rem] text-right truncate text-slate-800">
                                     {item.userName || '-'}
                                   </span>
                                 </div>
                               </td>
-                              <td className="px-2 text-center bg-slate-50/80 border-r border-slate-300">
-                                <div className="inline-flex items-center justify-center gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => setDetailItem(item)}
-                                    className="px-2 py-1 text-[10px] font-medium rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200"
-                                  >
-                                    원문확인
-                                  </button>
-                                  <span className="text-[9px] font-medium text-slate-400 tabular-nums whitespace-nowrap">
-                                    {item.quantity}
-                                    {formatQuantityUnit(item)}
-                                  </span>
-                                </div>
-                              </td>
-                              <td className="px-2 text-center text-slate-300 bg-slate-50/80">—</td>
-                              <td className="px-1 text-center text-slate-300 border-r border-slate-200 bg-slate-50/80">
-                                —
+                              <td
+                                colSpan={orderProgressColSpan}
+                                className="px-2 text-left min-w-0 border-r border-slate-300 bg-slate-50/80"
+                                title={item.title || ''}
+                              >
+                                <span className="block font-medium text-slate-800 leading-snug break-keep whitespace-normal">
+                                  {item.title || '-'}
+                                </span>
                               </td>
                               <td className="px-1 text-center bg-slate-50/80">
                                 {(() => {
@@ -2818,9 +2829,18 @@ export default function DeptInspectionPanel() {
                                   }
                                   if (item.status === PRODUCTION_STATUS.VERIFIED) {
                                     return (
-                                      <span className="text-[10px] font-medium text-slate-800 whitespace-nowrap">
-                                        수령완료
-                                      </span>
+                                      <div className="inline-flex flex-col items-center gap-0.5">
+                                        <span className="text-[10px] font-medium text-slate-800 whitespace-nowrap">
+                                          수령완료
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => void handleCancelReceive(item)}
+                                          className="px-2 py-0.5 text-[10px] font-medium rounded-md whitespace-nowrap text-slate-500 border border-slate-200 hover:bg-slate-100"
+                                        >
+                                          수령취소
+                                        </button>
+                                      </div>
                                     );
                                   }
                                   if (!dispatched) {
@@ -2833,14 +2853,8 @@ export default function DeptInspectionPanel() {
                                   return (
                                     <button
                                       type="button"
-                                      disabled={!canAct}
-                                      title={undefined}
                                       onClick={() => handleConfirmReceive(item, batch)}
-                                      className={`px-2.5 py-1 text-[10px] font-medium rounded-lg whitespace-nowrap transition-colors ${
-                                        canAct
-                                          ? 'bg-emerald-50/80 text-emerald-700 border border-emerald-400 hover:bg-emerald-100'
-                                          : DISABLED_ACTION_BTN
-                                      }`}
+                                      className="px-2.5 py-1 text-[10px] font-medium rounded-lg whitespace-nowrap transition-colors bg-emerald-50/80 text-emerald-700 border border-emerald-400 hover:bg-emerald-100"
                                     >
                                       수령확정
                                     </button>
@@ -2883,57 +2897,39 @@ export default function DeptInspectionPanel() {
                   📋 그룹웨어 발송용 메일 양식 미리보기
                 </h2>
                 <p className="text-xs text-slate-500 font-bold mt-2 leading-relaxed">
-                  1) 수신 업체를 선택시 본문 자동 반영됩니다.
+                  1) 수신 업체는 신청 시 선택한 업체가 자동 반영됩니다. (업체 등록·변경은 신청폼
+                  업체 관리)
                   <br />
-                  2) 바로가기 클릭시 (제목·본문 복사) + (발주파일 다운로드) + (그룹웨어 메일 창
-                  열기) + (발주메일 송부완료 처리) 됩니다.
+                  2) 「복사 / 발주서다운 / 발주확정 / 메일 바로가기」 클릭 시 (제목·본문 복사) +
+                  (발주파일 다운로드) + (그룹웨어 메일 창 열기) + (발주메일 송부완료 처리)
+                  됩니다.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2 w-full">
-                <select
-                  value={selectedVendorId}
-                  onChange={(e) => setSelectedVendorId(e.target.value)}
-                  className="bg-indigo-50 border border-indigo-200 text-indigo-900 text-xs font-black py-2.5 px-3 rounded-xl outline-none focus:ring-2 focus:ring-indigo-300 w-48 cursor-pointer"
+                <div
+                  className="bg-indigo-50 border border-indigo-200 text-indigo-900 text-xs font-black py-2.5 px-3 rounded-xl min-w-[12rem] max-w-sm truncate"
+                  title={
+                    activeVendor
+                      ? `${activeVendor.label}${activeVendor.managerName ? ` (${activeVendor.managerName})` : ''}`
+                      : (emailBatch.vendors || []).filter(Boolean).join(', ') ||
+                        '신청 시 선택된 업체가 없습니다'
+                  }
                 >
-                  {vendors.map((vendor) => (
-                    <option key={vendor.id} value={vendor.id}>
-                      {vendor.label}
-                      {vendor.managerName ? ` (${vendor.managerName})` : ''}
-                    </option>
-                  ))}
-                  {vendors.length === 0 && <option value="">등록된 업체 없음</option>}
-                </select>
+                  {activeVendor
+                    ? `${activeVendor.label}${activeVendor.managerName ? ` (${activeVendor.managerName})` : ''}`
+                    : (emailBatch.vendors || []).filter(Boolean).join(', ') ||
+                      '신청 시 선택된 업체 없음'}
+                </div>
                 <button
                   type="button"
-                  disabled={!canAct}
-                  title={undefined}
-                  onClick={() => {
-                    setVendorForm(EMPTY_VENDOR_FORM);
-                    setIsVendorModalOpen(true);
-                  }}
-                  className={`px-4 py-2.5 font-black text-xs rounded-xl transition-colors whitespace-nowrap shadow-sm ${
-                    canAct
-                      ? 'bg-slate-800 text-white hover:bg-slate-900'
-                      : DISABLED_ACTION_BTN
-                  }`}
-                >
-                  ⚙️ 업체 관리
-                </button>
-                <button
-                  type="button"
-                  disabled={!canAct}
-                  title={'로그인 계정별 제목·본문 양식'}
+                  title="로그인 계정별 제목·본문 양식"
                   onClick={() => {
                     setMailTemplateEditor({
                       subjectTemplate: mailSettings.subjectTemplate,
                       bodyTemplate: mailSettings.bodyTemplate,
                     });
                   }}
-                  className={`px-4 py-2.5 font-black text-xs rounded-xl transition-colors whitespace-nowrap shadow-sm ${
-                    canAct
-                      ? 'bg-slate-800 text-white hover:bg-slate-900'
-                      : DISABLED_ACTION_BTN
-                  }`}
+                  className="px-4 py-2.5 font-black text-xs rounded-xl transition-colors whitespace-nowrap shadow-sm bg-slate-800 text-white hover:bg-slate-900"
                 >
                   ⚙️ 개인 본문 문구 설정
                 </button>
@@ -2945,9 +2941,9 @@ export default function DeptInspectionPanel() {
                       resolveProdMailShortcutUrl(mailSettings.mailShortcutUrl)
                     );
                   }}
-                  className="px-4 py-2.5 font-black text-xs rounded-xl shadow-sm bg-slate-800 text-white hover:bg-slate-900 transition-colors whitespace-nowrap"
+                  className="px-4 py-2.5 font-black text-xs rounded-xl transition-colors whitespace-nowrap shadow-sm bg-slate-800 text-white hover:bg-slate-900"
                 >
-                  ⚙ 그룹웨어 경로설정
+                  ⚙ 메일 개인 경로설정
                 </button>
               </div>
             </div>
@@ -3001,7 +2997,7 @@ export default function DeptInspectionPanel() {
               >
                 {mailOpenBusy
                   ? '준비 중…'
-                  : '전체복사 / 발주확정 / 그룹웨어 메일 바로가기 ↗'}
+                  : '복사 / 발주서다운 / 발주확정 / 메일 바로가기 ↗'}
               </button>
             </div>
           </div>
@@ -3077,242 +3073,6 @@ export default function DeptInspectionPanel() {
                 className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-black text-white"
               >
                 저장
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {isVendorModalOpen && (
-        <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center z-[60] p-4 animate-fade-in">
-          <div className="bg-white border border-slate-200 rounded-[2.5rem] shadow-2xl max-w-5xl w-full p-8 space-y-6">
-            <div className="border-b border-slate-100 pb-4 flex justify-between items-center">
-              <div>
-                <h2 className="text-lg font-black text-slate-900 flex items-center gap-2">
-                  ⚙️ 외주업체 마스터 데이터 관리
-                </h2>
-                <p className="text-xs text-slate-500 font-bold mt-1">
-                  제작물 외주 협력사 정보를 관리합니다.
-                </p>
-              </div>
-              {vendorForm.id && (
-                <span className="bg-amber-100 text-amber-800 text-[11px] font-black px-3 py-1 rounded-lg animate-pulse">
-                  ✏️ 현재 업체 정보 수정 중
-                </span>
-              )}
-            </div>
-
-            <div
-              className={`flex flex-wrap gap-2 items-end p-4 rounded-2xl border transition-all ${
-                vendorForm.id ? 'bg-amber-50/50 border-amber-200' : 'bg-slate-50 border-slate-200'
-              }`}
-            >
-              <div className="flex-1 min-w-[140px]">
-                <label className="block text-[10px] font-black text-slate-500 mb-1 ml-1">
-                  업체명
-                </label>
-                <input
-                  type="text"
-                  value={vendorForm.label}
-                  onChange={(e) => setVendorForm({ ...vendorForm, label: e.target.value })}
-                  className="w-full p-2 border border-slate-300 rounded-lg text-xs font-bold outline-none bg-white"
-                  placeholder="업체명을 작성하세요"
-                />
-              </div>
-              <div className="flex-1 min-w-[140px]">
-                <label className="block text-[10px] font-black text-slate-500 mb-1 ml-1">
-                  담당자명/직급
-                </label>
-                <input
-                  type="text"
-                  value={vendorForm.managerName}
-                  onChange={(e) => setVendorForm({ ...vendorForm, managerName: e.target.value })}
-                  className="w-full p-2 border border-slate-300 rounded-lg text-xs font-bold outline-none bg-white"
-                  placeholder="ex) 홍길동 팀장 / 담당자"
-                />
-              </div>
-              <div className="flex-1 min-w-[160px]">
-                <label className="block text-[10px] font-black text-slate-500 mb-1 ml-1">
-                  이메일
-                </label>
-                <input
-                  type="email"
-                  value={vendorForm.email}
-                  onChange={(e) => setVendorForm({ ...vendorForm, email: e.target.value })}
-                  className="w-full p-2 border border-slate-300 rounded-lg text-xs font-bold outline-none bg-white"
-                  placeholder="print@..."
-                />
-              </div>
-              <div className="flex-1 min-w-[140px]">
-                <label className="block text-[10px] font-black text-slate-500 mb-1 ml-1">
-                  비고
-                </label>
-                <input
-                  type="text"
-                  value={vendorForm.items}
-                  onChange={(e) => setVendorForm({ ...vendorForm, items: e.target.value })}
-                  className="w-full p-2 border border-slate-300 rounded-lg text-xs font-bold outline-none bg-white"
-                  placeholder="자유 기재"
-                />
-              </div>
-              <div className="flex gap-1">
-                {vendorForm.id ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setVendorForm(EMPTY_VENDOR_FORM)}
-                      className="px-3 py-2 h-[34px] bg-slate-200 text-slate-700 font-black text-xs rounded-lg hover:bg-slate-300"
-                    >
-                      취소
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleUpdateVendor}
-                      className="px-4 py-2 h-[34px] bg-amber-500 text-white font-black text-xs rounded-lg hover:bg-amber-600 shadow-sm"
-                    >
-                      수정 완료
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={handleCreateVendor}
-                    className="px-5 py-2 h-[34px] bg-indigo-600 text-white font-black text-xs rounded-lg hover:bg-indigo-700 shadow-sm"
-                  >
-                    신규 등록
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <div className="max-h-80 overflow-y-auto border border-slate-200 rounded-2xl isolate">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-100 text-slate-600 font-black tracking-widest sticky top-0 z-10 shadow-[0_1px_0_0_rgb(226,232,240)]">
-                  <tr>
-                    <th className="py-2 px-3 pl-4 bg-slate-100">업체명</th>
-                    <th className="py-2 px-3 bg-slate-100">담당자</th>
-                    <th className="py-2 px-3 bg-slate-100">이메일</th>
-                    <th className="py-2 px-3 bg-slate-100">비고</th>
-                    <th className="py-2 px-3 text-center pr-4 bg-slate-100">제어 기능</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 font-bold text-slate-700">
-                  {vendors.map((v) => (
-                    <tr
-                      key={v.id}
-                      className={`hover:bg-slate-50 ${vendorForm.id === v.id ? 'bg-amber-50/40' : ''}`}
-                    >
-                      <td className="py-1.5 px-3 pl-4 font-black text-slate-900">{v.label}</td>
-                      <td className="py-1.5 px-3">{v.managerName || '-'}</td>
-                      <td className="py-1.5 px-3 font-mono text-slate-500">{v.email || '-'}</td>
-                      <td
-                        className="py-1.5 px-3 text-slate-500 max-w-[180px] truncate"
-                        title={v.items || ''}
-                      >
-                        {v.items || <span className="text-slate-300">-</span>}
-                      </td>
-                      <td className="py-1.5 px-3 pr-4 text-center">
-                        <div className="flex justify-center gap-1">
-                          <button
-                            type="button"
-                            disabled={!canAct}
-                            title={undefined}
-                            onClick={() => {
-                              setVendorForm({
-                                id: v.id,
-                                label: v.label || '',
-                                managerName: v.managerName || '',
-                                email: v.email || '',
-                                items: v.items || '',
-                              });
-                            }}
-                            className={`px-2.5 py-1 rounded-md text-[10px] border ${
-                              canAct
-                                ? 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
-                                : DISABLED_ACTION_BTN
-                            }`}
-                          >
-                            ✏️ 수정
-                          </button>
-                          <button
-                            type="button"
-                            disabled={!(isSeedVendor(v) ? canDeleteLv1 : canAct)}
-                            title={
-                              isSeedVendor(v)
-                                ? canDeleteLv1
-                                  ? undefined
-                                  : '시드 업체 삭제는 LV_1 권한 필요'
-                                : undefined
-                            }
-                            onClick={() => handleDeleteVendor(v)}
-                            className={`px-2.5 py-1 rounded-md text-[10px] border ${
-                              (isSeedVendor(v) ? canDeleteLv1 : canAct)
-                                ? 'border-rose-200 text-rose-600 hover:bg-rose-50'
-                                : DISABLED_ACTION_BTN
-                            }`}
-                          >
-                            {isSeedVendor(v) ? '삭제(LV_1)' : '삭제'}
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                  {vendors.length === 0 && (
-                    <tr>
-                      <td colSpan={5} className="p-6 text-center text-slate-400">
-                        등록된 업체가 없습니다.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
-              <button
-                type="button"
-                disabled={!canAct}
-                title={!canAct ? '편집 권한(Edit)이 필요합니다.' : undefined}
-                onClick={async () => {
-                  if (!canAct) return;
-                  if (
-                    !confirm(
-                      '시드 기본 외주업체(아트로릭·한생미디어 3종·드림디포) 중 없거나 삭제된 항목만 다시 채웁니다.\n이미 있는 업체 값은 변경되지 않습니다. 계속할까요?'
-                    )
-                  ) {
-                    return;
-                  }
-                  try {
-                    const res = await fetch('/api/production/custom/admin/vendors', {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ action: 'restore-seeds' }),
-                    });
-                    const data = await res.json().catch(() => ({}));
-                    if (!res.ok) throw new Error(data.message || '시드 업체 복구 실패');
-                    alert(data.message || '시드 업체 복구 완료');
-                    await fetchVendors();
-                  } catch (error: any) {
-                    alert(error.message || '시드 업체 복구 실패');
-                  }
-                }}
-                className={`px-3 py-2 text-[10px] font-black rounded-xl border ${
-                  canAct
-                    ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
-                    : DISABLED_ACTION_BTN
-                }`}
-              >
-                시드 항목 복구(Edit)
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setIsVendorModalOpen(false);
-                  setVendorForm(EMPTY_VENDOR_FORM);
-                }}
-                className="px-6 py-2.5 bg-slate-900 text-white font-black text-xs rounded-xl hover:bg-black transition-colors"
-              >
-                닫기 및 적용
               </button>
             </div>
           </div>
@@ -3493,18 +3253,20 @@ export default function DeptInspectionPanel() {
                   type="button"
                   disabled={!canRestore}
                   title={
-                    dispatchedLocked
-                      ? '발주메일 송부완료를 먼저 취소해야 신청대기판으로 복구할 수 있습니다'
-                      : '묶음 해제 후 신청대기판으로 복구'
+                    !canAct
+                      ? '편집 권한(Edit)이 필요합니다.'
+                      : dispatchedLocked
+                        ? '발주메일 송부완료를 먼저 취소해야 신청대기판으로 복구할 수 있습니다'
+                        : '묶음 해제 후 신청대기판으로 복구'
                   }
                   className="w-full px-3 py-2 text-left text-[11px] font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-40 disabled:text-slate-400 disabled:hover:bg-white whitespace-nowrap"
                   onClick={() => {
                     setActionMenu(null);
                     if (!menuBatch || !canRestore) return;
-                    void handleCancelBatch(menuBatch);
+                    openRestoreBatchOffer(menuBatch);
                   }}
                 >
-                  ↺ 신청대기판 복구
+                  ↺ 발주확정 전 신청대기판 복구(Edit)
                 </button>
               );
             })()}
@@ -3518,6 +3280,140 @@ export default function DeptInspectionPanel() {
           onClose={() => setDetailItem(null)}
           allowEdit={false}
         />
+      )}
+
+      {settlementOfferBatch && (
+        <div className="fixed inset-0 z-[140] flex items-center justify-center p-4 bg-slate-900/45 backdrop-blur-[1px]">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="settlement-offer-title"
+            className="w-full max-w-md rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
+          >
+            <div className="px-6 pt-6 pb-4 space-y-2">
+              <h3
+                id="settlement-offer-title"
+                className="text-base font-black text-slate-900 leading-snug"
+              >
+                물품 수령검수가 완료되었습니다.
+              </h3>
+              <p className="text-sm font-semibold text-slate-600 leading-relaxed">
+                명세대조로 이관하시겠습니까?
+              </p>
+              <p className="text-[11px] font-medium text-slate-400">
+                아니요를 누르면 목록에 남고, 나중에 「→명세대조로 이관하기」로 보낼 수 있습니다.
+              </p>
+            </div>
+            <div className="px-6 pb-6 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={dismissSettlementOffer}
+                className="min-w-[4.5rem] px-4 py-2.5 rounded-xl text-xs font-black bg-slate-100 text-slate-700 hover:bg-slate-200 transition-colors"
+              >
+                아니요
+              </button>
+              <button
+                type="button"
+                disabled={!canAct}
+                title={
+                  canAct
+                    ? '명세대조로 이관합니다'
+                    : '명세대조 이관은 편집 권한(Edit)이 필요합니다'
+                }
+                onClick={() => void confirmSettlementOffer()}
+                className={`min-w-[4.5rem] px-4 py-2.5 rounded-xl text-xs font-black transition-colors ${
+                  canAct
+                    ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                    : 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                }`}
+              >
+                네
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {cancelDispatchBatch && (
+        <div className="fixed inset-0 z-[140] flex items-center justify-center p-4 bg-slate-900/45 backdrop-blur-[1px]">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="cancel-dispatch-offer-title"
+            className="w-full max-w-md rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
+          >
+            <div className="px-6 pt-6 pb-4 space-y-2">
+              <h3
+                id="cancel-dispatch-offer-title"
+                className="text-base font-black text-slate-900 leading-snug"
+              >
+                발주확정을 취소하시겠습니까?
+              </h3>
+              <p className="text-sm font-semibold text-slate-600 leading-relaxed">
+                발주확정 버튼이 다시 활성화됩니다.
+              </p>
+            </div>
+            <div className="px-6 pb-6 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={cancelDispatchBusy}
+                onClick={dismissCancelDispatchOffer}
+                className="min-w-[4.5rem] px-4 py-2.5 rounded-xl text-xs font-black bg-slate-100 text-slate-700 hover:bg-slate-200 transition-colors disabled:opacity-50"
+              >
+                아니요
+              </button>
+              <button
+                type="button"
+                disabled={cancelDispatchBusy}
+                onClick={() => void confirmCancelDispatchOffer()}
+                className="min-w-[4.5rem] px-4 py-2.5 rounded-xl text-xs font-black bg-emerald-600 text-white hover:bg-emerald-700 transition-colors disabled:opacity-50"
+              >
+                {cancelDispatchBusy ? '처리 중…' : '네'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {restoreBatchOffer && (
+        <div className="fixed inset-0 z-[140] flex items-center justify-center p-4 bg-slate-900/45 backdrop-blur-[1px]">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="restore-batch-offer-title"
+            className="w-full max-w-md rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
+          >
+            <div className="px-6 pt-6 pb-4 space-y-2">
+              <h3
+                id="restore-batch-offer-title"
+                className="text-base font-black text-slate-900 leading-snug"
+              >
+                발주확정 전 신청대기판으로 복구하시겠습니까?
+              </h3>
+              <p className="text-sm font-semibold text-slate-600 leading-relaxed">
+                묶음을 해제하고 소속 건을 신청대기판으로 되돌립니다.
+              </p>
+            </div>
+            <div className="px-6 pb-6 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={restoreBatchBusy}
+                onClick={dismissRestoreBatchOffer}
+                className="min-w-[4.5rem] px-4 py-2.5 rounded-xl text-xs font-black bg-slate-100 text-slate-700 hover:bg-slate-200 transition-colors disabled:opacity-50"
+              >
+                아니요
+              </button>
+              <button
+                type="button"
+                disabled={restoreBatchBusy}
+                onClick={() => void confirmRestoreBatchOffer()}
+                className="min-w-[4.5rem] px-4 py-2.5 rounded-xl text-xs font-black bg-emerald-600 text-white hover:bg-emerald-700 transition-colors disabled:opacity-50"
+              >
+                {restoreBatchBusy ? '처리 중…' : '네'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </>
   );

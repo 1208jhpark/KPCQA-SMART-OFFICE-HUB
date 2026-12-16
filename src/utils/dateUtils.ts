@@ -73,6 +73,22 @@ export const getKSTYearRange = (year: number) => ({
 });
 
 /**
+ * KST 달력 기준 N일 전 00:00(+09:00) — 「최근 N일」DB gte 필터용.
+ * `Date.now() - N*24h` 롤링이 아니라, 오늘(KST) 자정에서 N일을 뺀 시각.
+ * KST는 DST 없음 → 24h×N 차감이 달력일과 일치.
+ */
+export function getKSTCalendarDaysAgoMidnight(
+  daysAgo: number,
+  now: Date | string | number = Date.now()
+): Date {
+  const ymd = getKSTDateString(now);
+  if (!ymd) return new Date(0);
+  const todayStart = new Date(`${ymd}T00:00:00+09:00`);
+  const n = Math.max(0, Math.floor(Number(daysAgo) || 0));
+  return new Date(todayStart.getTime() - n * 24 * 60 * 60 * 1000);
+}
+
+/**
  * date input(YYYY-MM-DD)을 KST 정오(+09:00) Date로 파싱.
  * `new Date('YYYY-MM-DD')` UTC 자정 파싱으로 하루가 밀리는 문제를 막습니다.
  */

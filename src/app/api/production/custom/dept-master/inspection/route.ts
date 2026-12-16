@@ -6,6 +6,7 @@ import {
   authErrorToResponse,
 } from '@/lib/server-auth-guard';
 import {
+  buildProductionActorStamp,
   clearVendorDispatched,
   isCustomerDirectShip,
   withVendorDispatched,
@@ -209,16 +210,26 @@ export async function GET() {
 /** [POST] 외주 발주확인 / 수령완료 / 발주 취소 / 보관함 이동 / 단가승인 */
 export async function POST(req: Request) {
   try {
+    const body = await req.json().catch(() => ({}));
+    const action = String(body.action || '').trim().toLowerCase();
+    /** 발주확정·송부취소·물품수령은 Access 허용 / 신청대기판 복구·명세대조 등은 Edit */
+    const accessActions = new Set([
+      'confirm-dispatch',
+      'cancel-dispatch',
+      'confirm-receive',
+      'cancel-receive',
+      'confirm-receive-line',
+    ]);
+    const requireEditor = !accessActions.has(action);
+
     const auth = await authorizeAnyMenuPaths(INSPECTION_WRITE_PATHS, {
-      requireEditor: true,
+      requireEditor,
     });
     const allowedCategories = resolveAccessibleProductionCategories(
       auth,
       'inspection',
-      { requireEditor: true }
+      { requireEditor }
     );
-    const body = await req.json().catch(() => ({}));
-    const action = String(body.action || '').trim().toLowerCase();
 
     const scope = buildInspectionScope(auth);
     if (!scope || isProductionScopeEmpty(scope)) {
@@ -261,14 +272,7 @@ export async function POST(req: Request) {
         );
       }
 
-      const { getKSTDateString } = await import('@/utils/dateUtils');
-      const vendorDispatchedBy = {
-        date: getKSTDateString(),
-        userName: String(auth.user?.name || '').trim() || '-',
-        deptName: String(
-          (auth.user as { unit?: { unit_name?: string | null } | null })?.unit?.unit_name || ''
-        ).trim(),
-      };
+      const vendorDispatchedBy = buildProductionActorStamp(auth.user);
 
       let dispatched = 0;
       let autoReceived = 0;
@@ -327,6 +331,24 @@ export async function POST(req: Request) {
         );
       }
 
+      /** 수령검수 완료(비직발송 VERIFIED)가 남아 있으면 먼저 수령취소 필요 */
+      const hasReceivedVerified = rows.some((row) => {
+        if (row.status !== 'VERIFIED') return false;
+        return !isCustomerDirectShip({
+          category: row.category,
+          options: asOptionsRecord(row.options),
+        });
+      });
+      if (hasReceivedVerified) {
+        return NextResponse.json(
+          {
+            message:
+              '수령완료된 건이 있습니다. 물품수령검수에서 「수령취소」 후 발주확정을 취소해 주세요.',
+          },
+          { status: 400 }
+        );
+      }
+
       let cleared = 0;
       for (const row of rows) {
         const prev = asOptionsRecord(row.options);
@@ -336,6 +358,7 @@ export async function POST(req: Request) {
           category: row.category,
           options: nextOpts,
         });
+        /** 직발송 자동 VERIFIED → 발주확정 취소 시 ORDERED 복귀 */
         const revertVerified = direct && row.status === 'VERIFIED';
         await prisma.productionRequest.update({
           where: { id: row.id },
@@ -358,6 +381,64 @@ export async function POST(req: Request) {
       return NextResponse.json({
         message: `${cleared}건 발주메일 송부완료를 취소했습니다.`,
         count: cleared,
+      });
+    }
+
+    if (action === 'cancel-receive') {
+      const requestId = String(body.requestId || '').trim();
+      if (!requestId) {
+        return NextResponse.json({ message: '신청 ID가 필요합니다.' }, { status: 400 });
+      }
+      const row = await prisma.productionRequest.findUnique({ where: { id: requestId } });
+      if (!row || row.isArchived || row.status !== 'VERIFIED') {
+        return NextResponse.json(
+          { message: '수령완료(VERIFIED) 상태의 건만 수령취소할 수 있습니다.' },
+          { status: 400 }
+        );
+      }
+      if (!assertRowInDeptScope(scope, row)) {
+        return NextResponse.json(
+          { message: '담당 부서 범위 밖의 신청 건입니다.' },
+          { status: 403 }
+        );
+      }
+      if (!isProductionCategoryAllowed(allowedCategories, row.category)) {
+        return NextResponse.json(
+          { message: '해당 제작 라인 권한이 없는 신청 건입니다.' },
+          { status: 403 }
+        );
+      }
+      const opts = asOptionsRecord(row.options);
+      if (isCustomerDirectShip({ category: row.category, options: opts })) {
+        return NextResponse.json(
+          {
+            message:
+              '고객사 직발송 건은 발주확정 취소로 되돌립니다. (수령취소 대상이 아닙니다)',
+          },
+          { status: 400 }
+        );
+      }
+      if (opts.vendorDispatched !== true) {
+        return NextResponse.json(
+          { message: '발주확정 상태가 아닌 건입니다.' },
+          { status: 400 }
+        );
+      }
+
+      const nextOpts = { ...opts };
+      delete nextOpts.suppliesReceivedLineNos;
+      await prisma.productionRequest.update({
+        where: { id: requestId },
+        data: {
+          status: 'ORDERED',
+          options: asInputJson(nextOpts),
+          ...productionStatusChangedStamp(),
+        },
+      });
+
+      return NextResponse.json({
+        message: '수령완료를 취소했습니다. 다시 수령확정할 수 있습니다.',
+        id: requestId,
       });
     }
 
@@ -707,14 +788,7 @@ export async function POST(req: Request) {
         );
       }
 
-      const { getKSTDateString } = await import('@/utils/dateUtils');
-      const settlementMovedBy = {
-        date: getKSTDateString(),
-        userName: String(auth.user?.name || '').trim() || '-',
-        deptName: String(
-          (auth.user as { unit?: { unit_name?: string | null } | null })?.unit?.unit_name || ''
-        ).trim(),
-      };
+      const settlementMovedBy = buildProductionActorStamp(auth.user);
       const settlementMovedAt = new Date().toISOString();
 
       let updated = 0;

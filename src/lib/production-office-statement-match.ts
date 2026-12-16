@@ -1141,7 +1141,7 @@ export function runOfficeSuppliesStatementMatch(
           matchedRowIndex: null,
           matchedRowTitle: '',
           docProjectName: '',
-          docUnitPrice: line.supplyPrice,
+          docUnitPrice: 0,
           nameMatch: false,
           deptMatch: scoped.length > 0,
           certMatch: false,
@@ -1160,9 +1160,11 @@ export function runOfficeSuppliesStatementMatch(
       }
       matchedLineCount += 1;
 
-      // 줄 금액: 견적 합계(원) — 명세 단가×수량과 다르면 노트에 표시
+      // 정산에 넘기는 금액은 명세서 금액. 한 명세 행을 여러 견적 줄이 나누면 단가×수량.
+      const soleClaim =
+        pairs.filter((p) => p.stmt.rawIndex === stmt.rawIndex).length === 1;
       const stmtLineAmount =
-        stmt.qty === line.qty && stmt.supplyPrice > 0
+        soleClaim && stmt.qty === line.qty && stmt.supplyPrice > 0
           ? stmt.supplyPrice
           : stmt.unitPrice > 0
             ? stmt.unitPrice * (line.qty || 1)
@@ -1177,7 +1179,7 @@ export function runOfficeSuppliesStatementMatch(
         matchedRowIndex: stmt.rawIndex,
         matchedRowTitle: `[${stmt.dept}] ${stmt.categoryTitle || stmt.rawItem}`,
         docProjectName: stmt.dept,
-        docUnitPrice: line.supplyPrice || stmtLineAmount,
+        docUnitPrice: stmtLineAmount,
         nameMatch: true,
         deptMatch: true,
         certMatch: true,

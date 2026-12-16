@@ -1,3 +1,5 @@
+import { getKSTDateString } from '@/utils/dateUtils';
+
 export type BatchShippingApplyScope = 'all' | 'deferred';
 
 /** 신청 시 실배송지 모드 */
@@ -207,11 +209,34 @@ export function isVendorDispatched(
   return opts.vendorDispatched === true;
 }
 
-export type VendorDispatchedBy = {
+/** 처리자 도장 — UI/엑셀은 이름·부서만, userEmail은 감사·추적용(미표시) */
+export type ProductionActorStamp = {
   date: string;
   userName: string;
   deptName: string;
+  userEmail: string;
 };
+
+export type VendorDispatchedBy = ProductionActorStamp;
+
+export function buildProductionActorStamp(
+  user:
+    | {
+        name?: string | null;
+        email?: string | null;
+        unit?: { unit_name?: string | null } | null;
+      }
+    | null
+    | undefined,
+  date?: string
+): ProductionActorStamp {
+  return {
+    date: date || getKSTDateString(),
+    userName: String(user?.name || '').trim() || '-',
+    deptName: String(user?.unit?.unit_name || '').trim(),
+    userEmail: String(user?.email || '').trim().toLowerCase(),
+  };
+}
 
 export function withVendorDispatched(
   prev: Record<string, unknown>,
@@ -231,11 +256,12 @@ export function withVendorDispatched(
     vendorDispatched: true,
     vendorDispatchedAt: dateStr,
   };
-  if (by && (by.userName || by.deptName)) {
+  if (by && (by.userName || by.deptName || by.userEmail)) {
     next.vendorDispatchedBy = {
       date: by.date || dateStr.slice(0, 10),
       userName: String(by.userName || '').trim() || '-',
       deptName: String(by.deptName || '').trim(),
+      userEmail: String(by.userEmail || '').trim().toLowerCase(),
     };
   }
   return next;

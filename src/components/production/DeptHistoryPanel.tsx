@@ -14,6 +14,9 @@ import {
 } from '@/lib/production-status';
 import { isCustomerDirectShip, isVendorDispatched } from '@/lib/production-shipping';
 import {
+  jebonArchiveDetailFields,
+  printSelectedItemName,
+  signArchiveDetailFields,
   writeDeptHistoryListExcelBuffer,
   writeJebonOrderExcelBuffer,
   writePrintOrderExcelBuffer,
@@ -240,6 +243,7 @@ type ProductionRequestRow = {
   createdAt: string;
   estimatedPrice?: number;
   isArchived?: boolean | null;
+  finalPrice?: number | null;
   options?: Record<string, unknown>;
 };
 
@@ -281,6 +285,35 @@ function isInspectionOrLater(status: string) {
 
 function formatHistoryBatchNo(batchId: string) {
   return String(batchId || '').replace(/^BATCH-/, '') || '발주';
+}
+
+function historyStatementDone(row: HistoryDisplayRow): boolean {
+  return (
+    row.members.length > 0 &&
+    row.members.every((member) => matchHistStatusFilter(member, 'DONE'))
+  );
+}
+
+/** 보관함 명세 확인 금액과 같이 finalPrice 합. 완료(보관 이관) 건만, 그 외는 '-' */
+function historyStatementAmount(row: HistoryDisplayRow): number | string {
+  if (!historyStatementDone(row)) return '-';
+
+  let amount = 0;
+  for (const member of row.members) {
+    const finalPrice = Number(member.finalPrice);
+    if (Number.isFinite(finalPrice) && finalPrice > 0) amount += Math.trunc(finalPrice);
+  }
+  return amount;
+}
+
+/** sign/archive와 같이 신청 수량 합. 완료 건만, 그 외는 '-' */
+function historyStatementQty(row: HistoryDisplayRow): number | string {
+  if (!historyStatementDone(row)) return '-';
+  let qty = 0;
+  for (const member of row.members) {
+    qty += Number(member.quantity) || 0;
+  }
+  return qty;
 }
 
 /** 명세대조·발주서와 동일: 코드(+단가) 같으면 수량·공급가 합산 */
@@ -473,7 +506,7 @@ export default function DeptHistoryPanel() {
   const [histMonth, setHistMonth] = useState('ALL');
   const [histPage, setHistPage] = useState(1);
   const [histStatusFilter, setHistStatusFilter] = useState<HistStatusFilter>('ALL');
-  /** 현판·제본·기타 — 신청자·프로젝트명(관리용 제목) 검색 (사무용품 제외) */
+  /** 현판·제본·기타 — 신청자·제목(관리용 제목) 검색 (사무용품 제외) */
   const [histSearchApplicant, setHistSearchApplicant] = useState('');
   const [histSearchTitle, setHistSearchTitle] = useState('');
   const [detailItem, setDetailItem] = useState<ProductionRequestRow | null>(null);
@@ -686,38 +719,69 @@ export default function DeptHistoryPanel() {
       return alert('다운로드할 목록이 없습니다.');
     }
 
+    const isSignHistory = lockedCategory === 'SIGN';
+    const isJebonHistory = lockedCategory === 'JEBON';
+    const isPrintHistory = lockedCategory === 'PRINT';
     const rows = selected.map(({ row, no }) => {
       const item = row.item;
       const statusDisp = getApplyHistoryStatusDisplay(item);
-      const statusLabel = statusDisp.label;
-      const actionLabel = isApplyWaitStage(item.status)
-        ? '원문보기'
-        : isInspectionOrLater(item.status)
-          ? item.category === 'OFFICE_SUPPLIES'
-            ? '발주서 다운'
-            : '발주서 다운'
-          : '원문확인';
+      const batchId = String(
+        row.kind === 'office-batch' ? row.item.batchId || '' : item.batchId || ''
+      ).trim();
+      const deptNames = Array.from(
+        new Set(
+          row.members
+            .map((m) => String(m.deptName || '').trim())
+            .filter((n) => n && n !== '-')
+        )
+      );
+      const beforeOrder = !isInspectionOrLater(item.status);
       const processed = item.statusChangedAt
         ? getKSTDateString(item.statusChangedAt)
         : '-';
+      const opts = (item.options || {}) as Record<string, unknown>;
+      const signDetail = signArchiveDetailFields(opts);
+      const jebonDetail = jebonArchiveDetailFields(opts);
+      const manageOrOrderNo = batchId
+        ? formatHistoryBatchNo(batchId)
+        : String(item.postNumber || row.displayNumber || '-');
+      // bind·sign·print 보관함과 동일: 신청자 항상 표기. 그 외 이력은 발주 전만.
+      const applicantName =
+        isJebonHistory || isSignHistory || isPrintHistory
+          ? item.userName || '-'
+          : beforeOrder
+            ? item.userName || '-'
+            : '-';
       return {
         NO: no,
-        관리번호: row.displayNumber || '-',
-        신청일: getKSTDateString(item.createdAt),
-        부서: item.deptName || '-',
-        신청자: item.userName || '-',
+        '관리/발주번호': manageOrOrderNo,
+        발주번호: batchId ? formatHistoryBatchNo(batchId) : '-',
         분류: getCategoryLabel(item.category),
+        관리번호: String(item.postNumber || row.displayNumber || '-'),
+        제목: item.title || '-',
+        물품명: printSelectedItemName(opts) || '-',
+        ...signDetail,
         '관리용 제목': item.title || '-',
-        신청내역: actionLabel,
-        수량: `${item.quantity}${formatQuantityUnit(item)}`,
+        ...jebonDetail,
+        소속부서: deptNames.join(', ') || '-',
+        신청자: applicantName,
         외주업체: (item.options as { vendor?: string } | undefined)?.vendor || '-',
         처리날짜: processed,
-        공정상태: statusLabel,
+        공정상태: statusDisp.label,
+        수량:
+          isSignHistory || isJebonHistory || isPrintHistory
+            ? historyStatementQty(row)
+            : '-',
+        명세확인금액: historyStatementAmount(row),
       };
     });
 
     try {
-      const buffer = await writeDeptHistoryListExcelBuffer(rows);
+      const buffer = await writeDeptHistoryListExcelBuffer(rows, {
+        signLayout: isSignHistory,
+        jebonLayout: isJebonHistory,
+        printLayout: isPrintHistory,
+      });
       await downloadExcelJsFile(buffer, `부서이력_목록.xlsx`);
     } catch (err) {
       console.error(err);
@@ -911,13 +975,13 @@ export default function DeptHistoryPanel() {
                     </label>
                     <label className="flex items-center gap-2 h-10 bg-white px-3 rounded-lg border border-slate-200 shadow-sm min-w-[12rem]">
                       <span className="text-xs font-medium text-slate-400 whitespace-nowrap">
-                        프로젝트명
+                        제목
                       </span>
                       <input
                         type="search"
                         value={histSearchTitle}
                         onChange={(e) => setHistSearchTitle(e.target.value)}
-                        placeholder="제목 검색"
+                        placeholder="관리용 제목 검색"
                         className="w-32 sm:w-44 text-sm font-medium text-slate-800 outline-none bg-transparent"
                       />
                     </label>

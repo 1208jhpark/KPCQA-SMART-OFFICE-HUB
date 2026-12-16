@@ -6,7 +6,12 @@ import { collectDescendantUnitIds } from '@/lib/org-unit-match';
 import { userInSurveyTarget } from '@/lib/survey-target-match';
 import { assetInAuditTarget, userMatchesAuditTarget } from '@/utils/itAuditTarget';
 import { computeItAssetReplaceSchedule } from '@/utils/itAssetSchedule';
-import { getKSTDateString, getKSTDaysUntil, isPastKSTDeadline } from '@/utils/dateUtils';
+import {
+  getKSTCalendarDaysAgoMidnight,
+  getKSTDateString,
+  getKSTDaysUntil,
+  isPastKSTDeadline,
+} from '@/utils/dateUtils';
 import { isActiveEquipmentRow } from '@/utils/equipmentActive';
 import { resolveCalibSchedule } from '@/utils/equipmentCalib';
 import { isGlobalMgmtOrgMember } from '@/utils/orgUnits';
@@ -568,8 +573,8 @@ export async function buildHomeAlarms(user: SessionUser): Promise<HomeAlarm[]> {
       });
     })(),
     (async () => {
-      // 마스터 지급승인(→COMPLETED) 후 신청자에게 안내 · 최근 7일
-      const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+      // 마스터 지급승인(→COMPLETED) 후 신청자에게 안내 · 최근 7일(KST 자정)
+      const since = getKSTCalendarDaysAgoMidnight(7);
       const rows = await prisma.supplyRequest.findMany({
         where: {
           user_email: { equals: email, mode: 'insensitive' },
@@ -770,9 +775,9 @@ export async function buildHomeAlarms(user: SessionUser): Promise<HomeAlarm[]> {
       });
     })(),
     (async () => {
-      // order: 신청자가 시안확정 → 관리자 알림 (관리자 대행 확정은 제외)
+      // order: 신청자가 시안확정 → 관리자 알림 (관리자 대행 확정은 제외) · 최근 7일(KST 자정)
       if (!special('/asset/businesscard/master/order')) return;
-      const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+      const since = getKSTCalendarDaysAgoMidnight(7);
       const rows = await prisma.businessCardRequest.findMany({
         where: {
           isArchived: false,
@@ -801,7 +806,8 @@ export async function buildHomeAlarms(user: SessionUser): Promise<HomeAlarm[]> {
       }
     })(),
     (async () => {
-      const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+      // 마케팅 승인 완료 · 최근 7일(KST 자정)
+      const since = getKSTCalendarDaysAgoMidnight(7);
       const rows = await prisma.marketingDistribution.findMany({
         where: {
           status: 'CONFIRMED',

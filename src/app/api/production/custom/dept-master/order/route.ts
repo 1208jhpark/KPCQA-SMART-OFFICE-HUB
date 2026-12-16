@@ -340,15 +340,22 @@ export async function POST(req: Request) {
 /** [PATCH] 접수 / 반려 / 원문 수정(대기중·발주대기) */
 export async function PATCH(req: Request) {
   try {
-    const auth = await authorizeAnyMenuPaths(ORDER_WRITE_PATHS, {
-      requireEditor: true,
-    });
-    const allowedCategories = resolveAccessibleProductionCategories(auth, 'order', {
-      requireEditor: true,
-    });
     const body = await req.json().catch(() => ({}));
     const id = String(body.id || '').trim();
     const action = String(body.action || '').trim().toLowerCase();
+    /** 관리액션(취소/반려/묶음발주 취소) = Access / 접수·원문수정 = Edit */
+    const manageActions = new Set(['cancel', 'reject', 'revert', 'unaccept']);
+    const requireEditor = !manageActions.has(action);
+
+    const auth = await authorizeAnyMenuPaths(ORDER_WRITE_PATHS, {
+      requireEditor,
+    });
+    if (requireEditor && !auth.permission.isEditor) {
+      throw new Error('FORBIDDEN_EDIT');
+    }
+    const allowedCategories = resolveAccessibleProductionCategories(auth, 'order', {
+      requireEditor,
+    });
 
     if (!id) {
       return NextResponse.json({ message: '신청 ID가 필요합니다.' }, { status: 400 });

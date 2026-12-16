@@ -35,6 +35,24 @@ function dash(v: unknown): string {
   return s ? s : '-';
 }
 
+/** 일반제본·해당없음·미입력 → 발주서/명세에 `-` */
+export function formatJebonCertPhaseForDisplay(
+  certType: unknown,
+  certPhase: unknown
+): string {
+  const type = str(certType).trim();
+  const phase = str(certPhase).trim();
+  if (
+    type === 'NORMAL' ||
+    type.includes('일반') ||
+    !phase ||
+    phase === '해당없음'
+  ) {
+    return '-';
+  }
+  return phase;
+}
+
 /** 미입력·비활성 시 저장되는 포맷 템플릿(0000.00.00.~…)을 빈 값으로 취급 */
 export function isEmptySignValidPeriod(value: unknown): boolean {
   const s = String(value ?? '').trim();
@@ -71,6 +89,20 @@ function plateSize(opts: Record<string, unknown>): string {
 function projectOrCompanyName(opts: Record<string, unknown>): string {
   if (String(opts.certType || '').includes('ISO')) return str(opts.isoCompanyName);
   return str(opts.projectName);
+}
+
+/** sign/archive 선택 엑셀 — 상세 options에서 인증·품목·프로젝트 */
+export function signArchiveDetailFields(opts: Record<string, unknown> | null | undefined): {
+  '인증의 종류': string;
+  '현판의 품목': string;
+  프로젝트명: string;
+} {
+  const o = opts && typeof opts === 'object' ? opts : {};
+  return {
+    '인증의 종류': dash(o.certType),
+    '현판의 품목': dash(plateLabel(o)),
+    프로젝트명: dash(projectOrCompanyName(o)),
+  };
 }
 
 function buildShippingCombined(opts: Record<string, unknown>): string {
@@ -543,13 +575,28 @@ function jebonProjectTitle(opts: Record<string, unknown>): string {
   return str(opts.jebonBuildingName).trim() || str(opts.coverName).trim() || '';
 }
 
+/** bind/archive 선택 엑셀 — 상세 options에서 제본종류·인증단계·원고명 */
+export function jebonArchiveDetailFields(opts: Record<string, unknown> | null | undefined): {
+  제본종류: string;
+  '인증의 단계': string;
+  원고명: string;
+} {
+  const o = opts && typeof opts === 'object' ? opts : {};
+  return {
+    제본종류: dash(o.certType),
+    '인증의 단계': dash(formatJebonCertPhaseForDisplay(o.certType, o.certPhase)),
+    원고명: dash(jebonProjectTitle(o)),
+  };
+}
+
 function displayJebonPageCount(
   fromAttachment: unknown,
   count: unknown,
   variant: 'detail' | 'order' = 'detail'
 ): string {
   if (fromAttachment === true || fromAttachment === 'true') {
-    return variant === 'order' ? '첨부파일 참고' : '면수는 첨부파일에 따름';
+    // 발주서: 면수는 항상 첨부 기준 → 별도 문구 표기 안 함
+    return variant === 'order' ? '' : '면수는 첨부파일에 따름';
   }
   const n = str(count).trim();
   if (!n) return '';
@@ -574,14 +621,16 @@ export function buildJebonDetailExcelRow(
     신청자: str(item.userName),
     신청수량: item.quantity,
     '제본 종류': str(opts.certType),
-    '인증 단계': str(opts.certPhase),
+    '인증 단계': formatJebonCertPhaseForDisplay(opts.certType, opts.certPhase),
     판형종류: sizeKind,
     판형규격: sizeSpec,
     표지스팩: str(opts.coverColor),
     표지면수: displayJebonPageCount(opts.coverPageFromAttachment, opts.coverPageCount),
     본문스팩: str(opts.innerColor),
     본문면수: displayJebonPageCount(opts.innerPageFromAttachment, opts.innerPageCount),
-    '프로젝트명/건물명/표지제목': jebonProjectTitle(opts),
+    제본방식: str(opts.jebonBindMethod),
+    인쇄방식: str(opts.jebonPrintSide),
+    '원고명(프로젝트명/건물명)': jebonProjectTitle(opts),
     '표지 일자': str(opts.formattedCompDate),
     추가제작변수: formatCustomRequests(opts.customRequests),
     '수령인 성명': str(opts.receiverName),
@@ -607,14 +656,14 @@ export const JEBON_ORDER_HEADERS = [
   '신청부수',
   '제본 종류',
   '인증 단계',
-  '프로젝트명',
+  '원고명/프로젝트명',
   '표지 일자',
   '판형종류',
   '판형규격',
   '표지스팩',
-  '표지면수',
   '본문스팩',
-  '본문면수',
+  '제본방식',
+  '인쇄방식',
   '수령인 성명',
   '수령인 연락처',
   '배송지',
@@ -631,14 +680,14 @@ const JEBON_ORDER_GROUPS: OrderExcelGroup<JebonOrderHeader>[] = [
       '신청부수',
       '제본 종류',
       '인증 단계',
-      '프로젝트명',
+      '원고명/프로젝트명',
       '표지 일자',
       '판형종류',
       '판형규격',
       '표지스팩',
-      '표지면수',
       '본문스팩',
-      '본문면수',
+      '제본방식',
+      '인쇄방식',
     ],
     ...ORDER_EXCEL_CONTENT_COLORS,
   },
@@ -655,7 +704,7 @@ const JEBON_ORDER_GROUPS: OrderExcelGroup<JebonOrderHeader>[] = [
 ];
 
 const JEBON_ORDER_CENTER_KEYS = new Set<JebonOrderHeader>(
-  JEBON_ORDER_HEADERS.filter((h) => h !== '프로젝트명' && h !== '배송지')
+  JEBON_ORDER_HEADERS.filter((h) => h !== '원고명/프로젝트명' && h !== '배송지')
 );
 
 /**
@@ -672,19 +721,15 @@ export function buildJebonOrderExcelRow(
     NO: rowNo,
     '신청부수': item.quantity ?? '-',
     '제본 종류': dash(opts.certType),
-    '인증 단계': dash(opts.certPhase),
-    프로젝트명: dash(jebonProjectTitle(opts)),
+    '인증 단계': formatJebonCertPhaseForDisplay(opts.certType, opts.certPhase),
+    '원고명/프로젝트명': dash(jebonProjectTitle(opts)),
     '표지 일자': dash(opts.formattedCompDate),
     판형종류: dash(sizeKind),
     판형규격: dash(sizeSpec),
     표지스팩: dash(opts.coverColor),
-    표지면수: dash(
-      displayJebonPageCount(opts.coverPageFromAttachment, opts.coverPageCount, 'order')
-    ),
     본문스팩: dash(opts.innerColor),
-    본문면수: dash(
-      displayJebonPageCount(opts.innerPageFromAttachment, opts.innerPageCount, 'order')
-    ),
+    제본방식: dash(opts.jebonBindMethod),
+    인쇄방식: dash(opts.jebonPrintSide),
     '수령인 성명': dash(opts.receiverName),
     '수령인 연락처': dash(opts.receiverPhone),
     배송지: dash(buildShippingCombined(opts)),
@@ -715,7 +760,7 @@ export async function writeJebonOrderExcelBuffer(
     groups: JEBON_ORDER_GROUPS,
     rows: buildJebonOrderExcelRows(items),
     centerKeys: JEBON_ORDER_CENTER_KEYS,
-    wideKeys: new Set(['배송지', '프로젝트명']),
+    wideKeys: new Set(['배송지', '원고명/프로젝트명']),
   });
 }
 
@@ -968,17 +1013,26 @@ export function buildOfficeSuppliesOrderExcelRows(
 
 export const DEPT_HISTORY_LIST_HEADERS = [
   'NO',
-  '관리번호',
-  '신청일',
-  '부서',
-  '신청자',
+  '관리/발주번호',
+  '발주번호',
   '분류',
+  '관리번호',
+  '제목',
+  '물품명',
+  '인증의 종류',
+  '현판의 품목',
+  '프로젝트명',
   '관리용 제목',
-  '신청내역',
-  '수량',
+  '제본종류',
+  '인증의 단계',
+  '원고명',
+  '소속부서',
+  '신청자',
   '외주업체',
   '처리날짜',
   '공정상태',
+  '수량',
+  '명세확인금액',
 ] as const;
 
 export type DeptHistoryListHeader = (typeof DEPT_HISTORY_LIST_HEADERS)[number];
@@ -987,14 +1041,21 @@ const DEPT_HISTORY_LIST_GROUPS: OrderExcelGroup<DeptHistoryListHeader>[] = [
   {
     label: '신청정보',
     keys: [
-      '관리번호',
-      '신청일',
-      '부서',
-      '신청자',
+      '관리/발주번호',
+      '발주번호',
       '분류',
+      '관리번호',
+      '제목',
+      '물품명',
+      '인증의 종류',
+      '현판의 품목',
+      '프로젝트명',
       '관리용 제목',
-      '신청내역',
-      '수량',
+      '제본종류',
+      '인증의 단계',
+      '원고명',
+      '소속부서',
+      '신청자',
     ],
     ...ORDER_EXCEL_CONTENT_COLORS,
   },
@@ -1003,22 +1064,101 @@ const DEPT_HISTORY_LIST_GROUPS: OrderExcelGroup<DeptHistoryListHeader>[] = [
     keys: ['외주업체', '처리날짜', '공정상태'],
     ...ORDER_EXCEL_SHIP_COLORS,
   },
+  {
+    label: '명세정보',
+    keys: ['수량', '명세확인금액'],
+    ...ORDER_EXCEL_APPLICANT_COLORS,
+  },
 ];
 
 const DEPT_HISTORY_LIST_CENTER_KEYS = new Set<DeptHistoryListHeader>(
-  DEPT_HISTORY_LIST_HEADERS.filter((h) => h !== '관리용 제목')
+  DEPT_HISTORY_LIST_HEADERS.filter(
+    (h) =>
+      h !== '관리용 제목' &&
+      h !== '제목' &&
+      h !== '물품명' &&
+      h !== '현판의 품목' &&
+      h !== '프로젝트명' &&
+      h !== '원고명'
+  )
 );
+
+const DEPT_HISTORY_SIGN_OMIT = new Set<DeptHistoryListHeader>([
+  '관리/발주번호',
+  '물품명',
+  '관리용 제목',
+  '제본종류',
+  '인증의 단계',
+  '원고명',
+]);
+
+const DEPT_HISTORY_JEBON_OMIT = new Set<DeptHistoryListHeader>([
+  '관리/발주번호',
+  '제목',
+  '물품명',
+  '인증의 종류',
+  '현판의 품목',
+  '프로젝트명',
+]);
+
+const DEPT_HISTORY_PRINT_OMIT = new Set<DeptHistoryListHeader>([
+  '관리/발주번호',
+  '인증의 종류',
+  '현판의 품목',
+  '프로젝트명',
+  '관리용 제목',
+  '제본종류',
+  '인증의 단계',
+  '원고명',
+]);
+
+const DEPT_HISTORY_DEFAULT_OMIT = new Set<DeptHistoryListHeader>([
+  '발주번호',
+  '관리번호',
+  '제목',
+  '물품명',
+  '인증의 종류',
+  '현판의 품목',
+  '프로젝트명',
+  '제본종류',
+  '인증의 단계',
+  '원고명',
+  '수량',
+]);
 
 /** 부서 이력 화면 목록 — 발주서와 같은 그룹행·3톤 스타일 */
 export async function writeDeptHistoryListExcelBuffer(
-  rows: Array<Record<DeptHistoryListHeader, string | number>>
+  rows: Array<Record<DeptHistoryListHeader, string | number>>,
+  options?: {
+    /** sign/history: 신청정보=sign/archive와 동일, 명세정보에 수량 */
+    signLayout?: boolean;
+    /** bind/history: 신청정보=bind/archive와 동일, 명세정보에 수량 */
+    jebonLayout?: boolean;
+    /** print/history: 신청정보=print/archive와 동일(제목·물품명), 명세정보에 수량 */
+    printLayout?: boolean;
+  }
 ): Promise<ArrayBuffer> {
+  const omit = options?.signLayout
+    ? DEPT_HISTORY_SIGN_OMIT
+    : options?.jebonLayout
+      ? DEPT_HISTORY_JEBON_OMIT
+      : options?.printLayout
+        ? DEPT_HISTORY_PRINT_OMIT
+        : DEPT_HISTORY_DEFAULT_OMIT;
+  const headers = DEPT_HISTORY_LIST_HEADERS.filter((h) => !omit.has(h));
+  const groups = DEPT_HISTORY_LIST_GROUPS.map((g) => ({
+    ...g,
+    keys: g.keys.filter((k) => !omit.has(k)),
+  })).filter((g) => g.keys.length > 0);
+  const centerKeys = new Set(
+    [...DEPT_HISTORY_LIST_CENTER_KEYS].filter((h) => !omit.has(h))
+  );
   return writeGroupedOrderExcelBuffer({
     sheetName: '목록',
-    headers: DEPT_HISTORY_LIST_HEADERS,
-    groups: DEPT_HISTORY_LIST_GROUPS,
+    headers,
+    groups,
     rows,
-    centerKeys: DEPT_HISTORY_LIST_CENTER_KEYS,
+    centerKeys,
   });
 }
 
@@ -1185,14 +1325,24 @@ export const ARCHIVE_SELECTED_LIST_HEADERS = [
   '발주번호',
   '분류',
   '관리번호',
+  '제목',
+  '물품명',
+  '인증의 종류',
+  '현판의 품목',
+  '프로젝트명',
+  '관리용제목',
+  '제본종류',
+  '인증의 단계',
+  '원고명',
   '소속부서',
   '신청자',
-  '관리용제목',
   '외주업체',
   '발주확정일',
   '발주담당자',
   '수량',
   '명세확인금액',
+  '확인자',
+  '완료일자',
 ] as const;
 
 export type ArchiveSelectedListHeader = (typeof ARCHIVE_SELECTED_LIST_HEADERS)[number];
@@ -1200,7 +1350,22 @@ export type ArchiveSelectedListHeader = (typeof ARCHIVE_SELECTED_LIST_HEADERS)[n
 const ARCHIVE_SELECTED_LIST_GROUPS: OrderExcelGroup<ArchiveSelectedListHeader>[] = [
   {
     label: '신청정보',
-    keys: ['발주번호', '분류', '관리번호', '소속부서', '신청자', '관리용제목'],
+    keys: [
+      '발주번호',
+      '분류',
+      '관리번호',
+      '제목',
+      '물품명',
+      '인증의 종류',
+      '현판의 품목',
+      '프로젝트명',
+      '관리용제목',
+      '제본종류',
+      '인증의 단계',
+      '원고명',
+      '소속부서',
+      '신청자',
+    ],
     ...ORDER_EXCEL_CONTENT_COLORS,
   },
   {
@@ -1210,13 +1375,21 @@ const ARCHIVE_SELECTED_LIST_GROUPS: OrderExcelGroup<ArchiveSelectedListHeader>[]
   },
   {
     label: '명세정보',
-    keys: ['수량', '명세확인금액'],
+    keys: ['수량', '명세확인금액', '확인자', '완료일자'],
     ...ORDER_EXCEL_APPLICANT_COLORS,
   },
 ];
 
 const ARCHIVE_SELECTED_LIST_CENTER_KEYS = new Set<ArchiveSelectedListHeader>(
-  ARCHIVE_SELECTED_LIST_HEADERS.filter((h) => h !== '관리용제목')
+  ARCHIVE_SELECTED_LIST_HEADERS.filter(
+    (h) =>
+      h !== '관리용제목' &&
+      h !== '제목' &&
+      h !== '물품명' &&
+      h !== '현판의 품목' &&
+      h !== '프로젝트명' &&
+      h !== '원고명'
+  )
 );
 
 /** 대조완료 보관함 선택 목록 — 발주서·이력과 같은 그룹행·3톤 스타일 */
@@ -1224,17 +1397,56 @@ export async function writeArchiveSelectedExcelBuffer(
   rows: Array<Record<ArchiveSelectedListHeader, string | number>>,
   options?: {
     includeOrderManager?: boolean;
-    /** false면 관리번호·신청자 열 제외 (사무용품 부서 보관함 묶음 리스트용) */
+    /** false면 관리번호·신청자 열 제외 (사무용품 보관함 묶음 1행 리스트용 — admin/dept 공통) */
     includeManageNoAndApplicant?: boolean;
+    /** false면 관리용제목 열 제외 (dept 보관함 전체 · admin 사무용품) */
+    includeManageTitle?: boolean;
+    /** true면 확인자·완료일자 열 포함 (admin 보관함 사무용품·현판·제본) */
+    includeArchiveCloser?: boolean;
+    /** true면 수량 열 포함 (현판·제본·기타제작 보관함 — 명세확인금액 왼쪽) */
+    includeQuantity?: boolean;
+    /** true면 제목 열 포함 (부서·admin 현판·기타제작 보관함) */
+    includeItemTitle?: boolean;
+    /** true면 물품명 열 포함 (부서·admin 기타제작 보관함) */
+    includePrintItemName?: boolean;
+    /** true면 인증의 종류·현판의 품목·프로젝트명 (부서·admin 현판 보관함) */
+    includeSignDetailFields?: boolean;
+    /** true면 제본종류·인증의 단계·원고명 (부서·admin 제본 보관함) */
+    includeJebonDetailFields?: boolean;
   }
 ): Promise<ArrayBuffer> {
   const includeOrderManager = options?.includeOrderManager !== false;
   const includeManageNoAndApplicant = options?.includeManageNoAndApplicant !== false;
+  const includeManageTitle = options?.includeManageTitle !== false;
+  const includeArchiveCloser = options?.includeArchiveCloser === true;
+  const includeQuantity = options?.includeQuantity === true;
+  const includeItemTitle = options?.includeItemTitle === true;
+  const includePrintItemName = options?.includePrintItemName === true;
+  const includeSignDetailFields = options?.includeSignDetailFields === true;
+  const includeJebonDetailFields = options?.includeJebonDetailFields === true;
   const omit = new Set<ArchiveSelectedListHeader>();
   if (!includeOrderManager) omit.add('발주담당자');
   if (!includeManageNoAndApplicant) {
     omit.add('관리번호');
     omit.add('신청자');
+  }
+  if (!includeManageTitle) omit.add('관리용제목');
+  if (!includeArchiveCloser) {
+    omit.add('확인자');
+    omit.add('완료일자');
+  }
+  if (!includeQuantity) omit.add('수량');
+  if (!includeItemTitle) omit.add('제목');
+  if (!includePrintItemName) omit.add('물품명');
+  if (!includeSignDetailFields) {
+    omit.add('인증의 종류');
+    omit.add('현판의 품목');
+    omit.add('프로젝트명');
+  }
+  if (!includeJebonDetailFields) {
+    omit.add('제본종류');
+    omit.add('인증의 단계');
+    omit.add('원고명');
   }
   const headers = ARCHIVE_SELECTED_LIST_HEADERS.filter((h) => !omit.has(h));
   const groups = ARCHIVE_SELECTED_LIST_GROUPS.map((g) => ({

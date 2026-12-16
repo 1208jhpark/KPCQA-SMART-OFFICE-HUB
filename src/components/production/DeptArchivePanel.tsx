@@ -24,6 +24,9 @@ import {
 } from '@/lib/production-status';
 import {
   buildOfficeSuppliesOrderExcelRows,
+  jebonArchiveDetailFields,
+  printSelectedItemName,
+  signArchiveDetailFields,
   writeArchiveSelectedExcelBuffer,
   type ArchiveSelectedListHeader,
   writeJebonOrderExcelBuffer,
@@ -34,9 +37,13 @@ import {
   getOfficeQuoteLinesFromOptions,
   makeOfficeQuoteLineId,
   normalizeOfficeQuoteLines,
+  OFFICE_QUOTE_LINE_SEP,
+  parseOfficeQuoteLineId,
   type OfficeQuoteLine,
 } from '@/lib/production-office-statement-match';
+import { officeConfirmedLinePrices } from '@/lib/production-persist-inspect';
 import { downloadOfficeOrderFileBundle } from '@/lib/production-office-order-bundle';
+import { compareProductionSettlementBatches } from '@/lib/production-batch-order';
 import {
   productionLineLockedCategory,
   productionLinePath,
@@ -225,26 +232,83 @@ function formatSettlementLastEditLabel(edit: SettlementLastEdit): string {
   return `최종 수정: ${[edit.date, edit.deptName, edit.userName].filter(Boolean).join(' ')}`;
 }
 
+/** 대조 취소(리셋) 여부 — 0원 확정과 구분 */
+function isItemStatementCleared(item: BatchItem): boolean {
+  const opts = (item.options || {}) as Record<string, unknown>;
+  return (
+    opts.statementCompareCleared === true ||
+    opts.statementCompareCleared === 1 ||
+    opts.statementCompareCleared === 'true'
+  );
+}
+
+/**
+ * 건별 대조 확정 여부.
+ * - 취소(리셋)된 건은 미확정 (단가 0이어도 확정 아님)
+ * - 단가 0은 statementCompareConfirmed / 검수 match / settlementLastEdit 있을 때만 확정
+ * - 레거시: 양수 정산단가·검수매칭가만으로 확정 간주
+ */
+function isItemStatementSettled(item: BatchItem): boolean {
+  if (isItemStatementCleared(item)) return false;
+  if (item.category === 'OFFICE_SUPPLIES') {
+    const lines = getOfficeQuoteStats(item).lines;
+    if (lines.length > 0) {
+      const priced = officeConfirmedLinePrices(
+        item.id,
+        (item.options || {}) as Record<string, unknown>
+      );
+      return lines.every((line) => priced.has(line.lineNo));
+    }
+  }
+  const opts = (item.options || {}) as Record<string, unknown>;
+  // 현판·제본·기타: 사무용품과 같이 확정 메타/검수 match 있을 때만 수기 대조 채움
+  // (양수 finalPrice만으로는 전체 칸을 채우지 않음)
+  if (opts.statementCompareConfirmed === true) return true;
+  if (String(opts.inspectStatus || '') === 'match') return true;
+  if (opts.settlementLastEdit && typeof opts.settlementLastEdit === 'object') {
+    const final = Number(item.finalPrice);
+    return Number.isFinite(final) && final >= 0;
+  }
+  return false;
+}
+
+/** 묶음 전원 대조 확정 — 한 건이라도 취소·미확정이면 미완료 → 수기 대조 버튼 */
+function batchAllItemsSettled(batch: ArchiveBatch): boolean {
+  const items = batch.items || [];
+  if (items.length === 0) return false;
+  if (items.some((item) => isItemStatementCleared(item))) return false;
+  return items.every((item) => isItemStatementSettled(item));
+}
+
 /** 명세표 대조에서 단가를 수정·저장한 묶음인지 (수기확정) */
 function isBatchHandConfirmed(batch: ArchiveBatch): boolean {
+  if (!batchAllItemsSettled(batch)) return false;
   if (!resolveSettlementLastEdit(batch)) return false;
-  const items = batch.items || [];
-  return items.some((item) => {
+  return (batch.items || []).some((item) => {
+    if (!isItemStatementSettled(item)) return false;
     const final = Number(item.finalPrice);
-    if (!Number.isFinite(final) || final <= 0) return false;
+    if (!Number.isFinite(final) || final < 0) return false;
     const matched = resolveInspectMatchedPrice(item);
-    if (matched == null) return true;
+    if (matched == null) return Math.trunc(final) === 0 ? false : true;
     return Math.trunc(final) !== matched;
   });
 }
 
 /** 명세표 대조 저장으로 확정된 묶음 (수기 변경 없이도 대조확정) */
 function isBatchCompareConfirmed(batch: ArchiveBatch): boolean {
-  return Boolean(resolveSettlementLastEdit(batch));
+  if (!batchAllItemsSettled(batch)) return false;
+  return (batch.items || []).some((item) => {
+    const opts = (item.options || {}) as Record<string, unknown>;
+    return (
+      opts.statementCompareConfirmed === true ||
+      (opts.settlementLastEdit && typeof opts.settlementLastEdit === 'object')
+    );
+  });
 }
 
-/** 파일 검수 전원일치 또는 수기/대조 저장 → 대조 확정 */
+/** 파일 검수 전원일치 또는 수기/대조 저장 → 대조 완료 (취소·미확정 건 없을 때만) */
 function isBatchStatementConfirmed(batch: ArchiveBatch): boolean {
+  if (!batchAllItemsSettled(batch)) return false;
   if (getBatchInspectStatus(batch) === 'match') return true;
   if (isBatchHandConfirmed(batch)) return true;
   if (isBatchCompareConfirmed(batch)) return true;
@@ -253,10 +317,7 @@ function isBatchStatementConfirmed(batch: ArchiveBatch): boolean {
 
 /** 마스터 보관함 이동 가능: 검수 일치 또는 명세표 대조 수기확정/대조확정 */
 function canMoveBatchToMasterArchive(batch: ArchiveBatch): boolean {
-  if (getBatchInspectStatus(batch) === 'match') return true;
-  if (isBatchHandConfirmed(batch)) return true;
-  if (isBatchCompareConfirmed(batch)) return true;
-  return false;
+  return isBatchStatementConfirmed(batch);
 }
 
 function getBatchFinalAmount(batch: ArchiveBatch): number {
@@ -446,8 +507,16 @@ function batchMatchesOrg(batch: ArchiveBatch, orgId: string, units: OrgUnitItem[
   return false;
 }
 
+/** 미정산(대조 취소·미입력) 표시 — 0원 확정과 구분 */
+const PRICE_PENDING_MARK = '-';
+
 function moneyDigitsOnly(value: string | number | null | undefined): string {
   return String(value ?? '').replace(/[^\d]/g, '');
+}
+
+function isPricePendingDraft(value: string | null | undefined): boolean {
+  const v = String(value ?? '').trim();
+  return v === '' || v === '-' || v === '—' || v === PRICE_PENDING_MARK;
 }
 
 function formatMoneyDigits(digits: string): string {
@@ -456,7 +525,14 @@ function formatMoneyDigits(digits: string): string {
   return Number(d).toLocaleString('ko-KR');
 }
 
+/** 입력칸 표시: 미정산은 '-', 확정 0은 '0' */
+function formatPriceDraftDisplay(draft: string): string {
+  if (isPricePendingDraft(draft)) return PRICE_PENDING_MARK;
+  return formatMoneyDigits(draft);
+}
+
 function moneyDigitsToNumber(digits: string): number | null {
+  if (isPricePendingDraft(digits)) return null;
   const d = moneyDigitsOnly(digits);
   if (!d) return null;
   const n = Number(d);
@@ -531,12 +607,15 @@ function batchLabelOpts(kind: 'sign' | 'jebon' | 'print' | 'office' | 'other') {
 }
 
 function getBatchInspectStatus(batch: ArchiveBatch): 'idle' | 'match' | 'mismatch' {
-  if (batch.inspectStatus === 'match' || batch.inspectStatus === 'mismatch') {
+  const items = batch.items || [];
+  // 건별 취소가 있으면 묶음 레벨 inspectStatus(match)를 그대로 쓰지 않음
+  const anyCleared = items.some((item) => isItemStatementCleared(item));
+  if (!anyCleared && (batch.inspectStatus === 'match' || batch.inspectStatus === 'mismatch')) {
     return batch.inspectStatus;
   }
-  const items = batch.items || [];
   if (items.length === 0) return 'idle';
   const statuses = items.map((item) => {
+    if (isItemStatementCleared(item)) return 'idle';
     const opts = (item.options || {}) as Record<string, unknown>;
     return (opts.inspectStatus as string) || 'idle';
   });
@@ -646,10 +725,10 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
   const showLeadingSelect = showBatchSelect && !showInspectStatusColumn;
   /** 보관함 공통: 명세 확인 금액 */
   const showArchiveAmountColumn = isArchiveBoard;
-  /** 마스터 보관함만: 처리자·완료처리일자 */
+  /** 마스터 보관함만: 확인자·완료일자 (명세대조완료) */
   const showArchiveMetaColumns = isMasterArchive;
-  /** 부서 보관함(sign/bind archive)은 발주담당자 비표시 — 경영(마스터)만 */
-  const showOrderManagerColumn = !isDeptArchive;
+  /** 부서·마스터 보관함·정산 공통: 발주확정일 옆 발주담당자 */
+  const showOrderManagerColumn = true;
   const isMaster = isMasterDashboard || isMasterArchive;
   /** 검수·정산·보관함: 선택 분류 칩 색을 대장 헤더에 반영 */
   const useCategoryBoardBar =
@@ -682,15 +761,27 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
     if (lockedCategory) return lockedCategory;
     const cat = String(searchParams?.get('category') || '').trim().toUpperCase();
     if (HISTORY_CATEGORIES.some((c) => c.id === cat)) return cat;
+    /** 마스터 대시보드·보관함: 칩 첫 번째(사무용품)로 진입 */
+    if (variant === 'master' || variant === 'master-archive') {
+      return MASTER_HISTORY_CATEGORY_ORDER[0];
+    }
     return 'SIGN';
   });
-  /** 신청 상세 펼침 — 정산 전체·사무문구(마스터·보관함)는 수기 대조와 중복이라 펼침 없음 */
+  /** admin/dept 보관함 사무용품만: 대상자·제목 검색 숨김 (현판·제본·기타제작은 유지) */
+  const hideArchivePersonTitleSearch =
+    isArchiveBoard && activeCategory === 'OFFICE_SUPPLIES';
+  /** sign·bind/archive: 대상자 검색 → 신청자 검색 표기 */
+  const useApplicantSearchLabel =
+    isDeptArchive &&
+    (lockedCategory === 'SIGN' ||
+      lockedCategory === 'JEBON' ||
+      activeCategory === 'SIGN' ||
+      activeCategory === 'JEBON');
+  /** 신청 상세 펼침 — 정산·마스터 대시보드는 수기 대조와 중복이라 상세보기 없음 */
   const canExpandBatchDetail =
     !isDeptSettlement &&
-    !(
-      (isMasterDashboard || isArchiveBoard) &&
-      activeCategory === 'OFFICE_SUPPLIES'
-    );
+    !isMasterDashboard &&
+    !(isArchiveBoard && activeCategory === 'OFFICE_SUPPLIES');
   const [selectedYear, setSelectedYear] = useState(() => String(getKSTNowYearMonth().year));
   // 명세대조·마스터 대시보드·보관함: 월 전체
   // (명세 도착월 ≠ 발주완료월인 경우가 많아 접속월 기본이면 누락됨)
@@ -718,12 +809,32 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
   /** 모달 오픈 시 따라온 단가(검수 확정값) — 수정 여부 하이라이트용 */
   const [priceBaselines, setPriceBaselines] = useState<Record<string, string>>({});
   const [savingStatement, setSavingStatement] = useState(false);
+  /** 명세표 수기 대조 · 건별 대조 취소 확인 */
+  const [clearStatementOffer, setClearStatementOffer] = useState<{
+    label: string;
+    targets: Array<{ requestId: string; lineNos?: number[] }>;
+  } | null>(null);
+  const [clearStatementBusy, setClearStatementBusy] = useState(false);
+  const [clearStatementError, setClearStatementError] = useState<string | null>(null);
+  /** 이번 세션에서 대조 취소한 신청 id — 신청 전체 취소만 담는다 */
+  const locallyClearedIdsRef = useRef<Set<string>>(new Set());
+  /** 사무문구 품목 한 줄 취소. 신청 id를 넣으면 같은 건의 다른 품목까지 '-'가 된다 */
+  const locallyClearedLineIdsRef = useRef<Set<string>>(new Set());
   const [isCompareModalOpen, setIsCompareModalOpen] = useState(false);
   const [actionMenu, setActionMenu] = useState<{ id: string; top: number; left: number } | null>(
     null
   );
   const actionMenuRef = useRef<HTMLDivElement | null>(null);
   const [fileBundleBusyId, setFileBundleBusyId] = useState<string | null>(null);
+  /** 관리액션 케밥 · 발주진행 복구 확인 (아니요/네) */
+  const [revertInspectionOffer, setRevertInspectionOffer] = useState<ArchiveBatch | null>(null);
+  const [revertInspectionBusy, setRevertInspectionBusy] = useState(false);
+  /** 복구 성공 후 검수 화면 이동 여부 */
+  const [goInspectionOffer, setGoInspectionOffer] = useState(false);
+  /** 부서 정산·마스터 대시보드 사용안내 팝오버 (order·inspection과 동일 스타일) */
+  const [guideOpen, setGuideOpen] = useState(false);
+  const guideRef = useRef<HTMLDivElement | null>(null);
+  const showUsageGuide = isDeptSettlement || isMasterDashboard;
 
   const selectedBatchesForCompare = useMemo(
     () =>
@@ -1142,7 +1253,7 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
     }
   };
 
-  const fetchData = useCallback(async () => {
+  const fetchData = useCallback(async (): Promise<ArchiveBatch[]> => {
     setLoading(true);
     try {
       const ts = Date.now();
@@ -1157,18 +1268,18 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
           : Promise.resolve(null),
       ]);
       const data = await archiveRes.json().catch(() => ({}));
+      let nextRows: ArchiveBatch[] = [];
       if (!archiveRes.ok) {
         alert(data.error || data.message || '보관함 내역을 불러오지 못했습니다.');
         setBatches([]);
       } else {
         const rows = Array.isArray(data.batches) ? data.batches : [];
-        setBatches(
-          lockedCategory
-            ? rows.filter((b: ArchiveBatch) =>
-                (b.items || []).some((i) => i.category === lockedCategory)
-              )
-            : rows
-        );
+        nextRows = lockedCategory
+          ? rows.filter((b: ArchiveBatch) =>
+              (b.items || []).some((i) => i.category === lockedCategory)
+            )
+          : rows;
+        setBatches(nextRows);
       }
       if (meRes?.ok) setCurrentUser(await meRes.json());
       if (ifaceRes?.ok) {
@@ -1182,9 +1293,11 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
         const list = await unitsRes.json();
         setUnits(Array.isArray(list) ? list : []);
       }
+      return nextRows;
     } catch {
       alert('서버와 통신할 수 없습니다.');
       setBatches([]);
+      return [];
     } finally {
       setLoading(false);
     }
@@ -1231,6 +1344,31 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
     searchUserQuery,
     searchTitleQuery,
   ]);
+
+  /** 보관함 사무용품: 숨긴 검색어가 목록에 남지 않도록 초기화 */
+  useEffect(() => {
+    if (!hideArchivePersonTitleSearch) return;
+    setSearchUserQuery('');
+    setSearchTitleQuery('');
+  }, [hideArchivePersonTitleSearch]);
+
+  useEffect(() => {
+    if (!guideOpen) return;
+    const onPointerDown = (e: MouseEvent | PointerEvent) => {
+      const t = e.target as Node | null;
+      if (guideRef.current?.contains(t)) return;
+      setGuideOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setGuideOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [guideOpen]);
 
   useEffect(() => {
     if (!actionMenu) return;
@@ -1344,7 +1482,7 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
   const filteredBatches = useMemo(() => {
     const qUser = searchUserQuery.trim().toLowerCase();
     const qTitle = searchTitleQuery.trim().toLowerCase();
-    return batches.filter((batch) => {
+    const filtered = batches.filter((batch) => {
       const items = batch.items || [];
       if (activeCategory !== 'ALL' && !items.some((i) => i.category === activeCategory)) {
         return false;
@@ -1362,6 +1500,11 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
         !qTitle || items.some((i) => String(i.title || '').toLowerCase().includes(qTitle));
       return matchUser && matchTitle;
     });
+    // 정산·마스터 대시보드: 분류 탭과 무관하게 발주확정일 최신이 위. 보관함은 API 마감일 순서 유지.
+    if (isDeptSettlement || isMasterDashboard) {
+      return [...filtered].sort(compareProductionSettlementBatches);
+    }
+    return filtered;
   }, [
     batches,
     activeCategory,
@@ -1372,6 +1515,8 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
     searchUserQuery,
     searchTitleQuery,
     isMaster,
+    isDeptSettlement,
+    isMasterDashboard,
     units,
   ]);
 
@@ -1567,18 +1712,7 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
     const baseName = formatBatchExcelBaseName(batch.id, { office: true });
     setFileBundleBusyId(batch.id);
     try {
-      const result = await downloadOfficeOrderFileBundle(items, `${baseName}_발주파일`);
-      const bits: string[] = [];
-      if (result.pdfCount > 0) bits.push(`PDF ${result.pdfCount}건 → 합본`);
-      if (result.excelCount > 0) {
-        bits.push(
-          result.aggregated
-            ? `엑셀 ${result.excelCount}건 → 취합 발주서 1탭`
-            : `엑셀 ${result.excelCount}건 → 취합 실패(발주서 형식 확인)`
-        );
-      }
-      const warn = result.warnings.length ? `\n${result.warnings.join('\n')}` : '';
-      alert(`${bits.join('\n') || '발주파일을 내려받았습니다.'}${warn}`);
+      await downloadOfficeOrderFileBundle(items, `${baseName}_발주파일`);
     } catch (err: any) {
       alert(err?.message || '발주파일 다운로드에 실패했습니다.');
     } finally {
@@ -1717,19 +1851,42 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
 
     const rows: Array<Record<ArchiveSelectedListHeader, string | number>> = [];
     let no = 1;
-    /** 사무용품 보관함(부서·마스터): 발주번호(묶음)당 금액 1행 — 품목 명세 전개 안 함 */
+    /**
+     * 보관함 선택 엑셀. 사무용품: 발주번호(묶음)당 금액 1행.
+     * 현판: 수량·제목·인증상세. 제본: 관리용제목·제본상세·수량.
+     * 기타제작: 제목·물품명·수량. admin 현판·사무·제본: 확인자·완료일자.
+     */
     const officeBatchListExcel =
       isArchiveBoard && activeCategory === 'OFFICE_SUPPLIES';
+    const isSignArchiveExcel =
+      isArchiveBoard &&
+      (lockedCategory === 'SIGN' || activeCategory === 'SIGN');
+    const isJebonArchiveExcel =
+      isArchiveBoard &&
+      (lockedCategory === 'JEBON' || activeCategory === 'JEBON');
+    const isPrintArchiveExcel =
+      isArchiveBoard &&
+      (lockedCategory === 'PRINT' || activeCategory === 'PRINT');
+    /** admin 보관함 사무·현판·제본·기타제작: 명세확인금액 옆 확인자·완료일자 */
+    const includeArchiveCloser =
+      isMasterArchive &&
+      (activeCategory === 'OFFICE_SUPPLIES' ||
+        activeCategory === 'SIGN' ||
+        activeCategory === 'JEBON' ||
+        activeCategory === 'PRINT');
     for (const batch of selected) {
       const kind = getBatchLabelKind(batch, activeCategory);
       const batchName = formatBatchDisplayName(batch.id, kind);
       const dispatched = batch.dispatchedAt ? getKSTDateString(batch.dispatchedAt) : '';
-      const manager = showOrderManagerColumn
-        ? getBatchOrderManager(batch)
-        : null;
+      const manager = getBatchOrderManager(batch);
       const managerLabel = manager
         ? [manager.deptName, manager.userName].filter(Boolean).join(' ')
         : '';
+      const processor = getBatchProcessor(batch);
+      const processorLabel = processor
+        ? [processor.deptName, processor.userName].filter(Boolean).join(' ')
+        : '';
+      const closingDate = getBatchClosingDateLabel(batch);
       const items = (batch.items || []).filter(
         (i) => activeCategory === 'ALL' || i.category === activeCategory
       );
@@ -1752,23 +1909,29 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
             : titles.length === 1
               ? titles[0]
               : `${titles[0]} 외 ${titles.length - 1}건`;
-        const qty =
-          Number(batch.totalQuantity) > 0
-            ? Number(batch.totalQuantity)
-            : items.reduce((s, i) => s + (Number(i.quantity) || 0), 0);
         rows.push({
           NO: no++,
           발주번호: dash(batchName),
           분류: dash(CATEGORY_LABEL.OFFICE_SUPPLIES),
           관리번호: '',
+          제목: '',
+          물품명: '',
+          '인증의 종류': '',
+          '현판의 품목': '',
+          프로젝트명: '',
+          관리용제목: dash(titleLabel),
+          제본종류: '',
+          '인증의 단계': '',
+          원고명: '',
           소속부서: dash(depts.join(', ') || (batch.depts || []).join(', ')),
           신청자: '',
-          관리용제목: dash(titleLabel),
           외주업체: dash((batch.vendors || []).join(', ')),
           발주확정일: dash(dispatched),
-          발주담당자: '',
-          수량: qty,
+          발주담당자: dash(managerLabel),
+          수량: '',
           명세확인금액: getBatchFinalAmount(batch),
+          확인자: includeArchiveCloser ? dash(processorLabel) : '',
+          완료일자: includeArchiveCloser ? dash(closingDate) : '',
         });
         continue;
       }
@@ -1783,41 +1946,34 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
           Number.isFinite(itemAmount) && itemAmount > 0 ? Math.trunc(itemAmount) : 0;
         const officeLines =
           item.category === 'OFFICE_SUPPLIES' ? getOfficeQuoteStats(item).lines : [];
-        const savedLines = Array.isArray(
-          (item.options as { suppliesLineSettlements?: unknown } | null | undefined)
-            ?.suppliesLineSettlements
-        )
-          ? (
-              item.options as {
-                suppliesLineSettlements: Array<{ lineNo?: number; finalPrice?: number }>;
-              }
-            ).suppliesLineSettlements
-          : [];
+        const opts = (item.options || {}) as Record<string, unknown>;
+        const signDetail = signArchiveDetailFields(opts);
+        const jebonDetail = jebonArchiveDetailFields(opts);
         const base = {
           발주번호: dash(batchName),
           분류: dash(CATEGORY_LABEL[item.category] || item.category),
           관리번호: dash(item.postNumber),
+          제목: dash(item.title),
+          물품명: dash(printSelectedItemName(opts)),
+          ...signDetail,
+          관리용제목: dash(item.title),
+          ...jebonDetail,
           소속부서: dash(item.deptName),
           신청자: dash(item.userName),
-          관리용제목: dash(item.title),
           외주업체: dash(vendors),
           발주확정일: dash(dispatched),
-          ...(showOrderManagerColumn
-            ? { 발주담당자: dash(managerLabel) }
-            : { 발주담당자: '' }),
+          발주담당자: dash(managerLabel),
+          확인자: includeArchiveCloser ? dash(processorLabel) : '',
+          완료일자: includeArchiveCloser ? dash(closingDate) : '',
         };
         if (officeLines.length > 0) {
           for (const line of officeLines) {
-            const saved = savedLines.find(
-              (s) => Number(s.lineNo) === Number(line.lineNo)
+            const priced = officeConfirmedLinePrices(
+              item.id,
+              (item.options || {}) as Record<string, unknown>
             );
-            const lineAmt = Number(saved?.finalPrice);
-            const amt =
-              Number.isFinite(lineAmt) && lineAmt > 0
-                ? Math.trunc(lineAmt)
-                : Number.isFinite(line.supplyPrice) && line.supplyPrice > 0
-                  ? Math.trunc(line.supplyPrice)
-                  : 0;
+            const lineAmt = priced.get(line.lineNo);
+            const amt = lineAmt != null && lineAmt > 0 ? lineAmt : 0;
             rows.push({
               NO: no++,
               ...base,
@@ -1842,8 +1998,29 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
 
     try {
       const buffer = await writeArchiveSelectedExcelBuffer(rows, {
-        includeOrderManager: officeBatchListExcel ? false : showOrderManagerColumn,
+        includeOrderManager: true,
         includeManageNoAndApplicant: !officeBatchListExcel,
+        // 현판·제본·기타제작은 「제목」. 관리용제목은 그 외(미사용)만.
+        includeManageTitle:
+          !(
+            isDeptArchive ||
+            isSignArchiveExcel ||
+            isJebonArchiveExcel ||
+            isPrintArchiveExcel ||
+            (isMasterArchive &&
+              (activeCategory === 'OFFICE_SUPPLIES' ||
+                activeCategory === 'SIGN' ||
+                activeCategory === 'JEBON' ||
+                activeCategory === 'PRINT'))
+          ),
+        includeArchiveCloser,
+        includeQuantity:
+          isSignArchiveExcel || isJebonArchiveExcel || isPrintArchiveExcel,
+        includeItemTitle:
+          isSignArchiveExcel || isJebonArchiveExcel || isPrintArchiveExcel,
+        includePrintItemName: isPrintArchiveExcel,
+        includeSignDetailFields: isSignArchiveExcel,
+        includeJebonDetailFields: isJebonArchiveExcel,
       });
       const catLabel = CATEGORY_LABEL[activeCategory] || '보관함';
       await downloadExcelJsFile(
@@ -1922,10 +2099,7 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
     }
   };
 
-  const openStatementModal = (batch: ArchiveBatch) => {
-    if (isDeptSettlement && !statementPublished) {
-      return alert('마스터가 명세표를 게시한 뒤에 명세표 대조를 사용할 수 있습니다.');
-    }
+  const buildStatementDraftState = (batch: ArchiveBatch) => {
     const drafts: Record<string, string> = {};
     const baselines: Record<string, string> = {};
     (batch.items || []).forEach((item) => {
@@ -1935,61 +2109,325 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
           ? Math.trunc(Number(item.finalPrice))
           : null;
       const opts = (item.options || {}) as Record<string, unknown>;
-      const savedLines = Array.isArray(opts.suppliesLineSettlements)
-        ? (opts.suppliesLineSettlements as Array<{ lineNo?: number; finalPrice?: number }>)
-        : [];
       const quoteStats = getOfficeQuoteStats(item);
 
       if (item.category === 'OFFICE_SUPPLIES' && quoteStats.lines.length > 0) {
-        const inspectDetails = (
-          opts.inspectResult as { details?: Array<{ id?: string; docUnitPrice?: number }> } | undefined
-        )?.details;
+        const requestCleared =
+          isItemStatementCleared(item) || locallyClearedIdsRef.current.has(item.id);
+        const priced = officeConfirmedLinePrices(item.id, opts);
+        let confirmedSum = 0;
+        let anyConfirmed = false;
         for (const line of quoteStats.lines) {
           const lineId = makeOfficeQuoteLineId(item.id, line.lineNo);
-          const saved = savedLines.find((s) => Number(s.lineNo) === line.lineNo);
-          const fromInspect = inspectDetails?.find((d) => d.id === lineId);
-          const linePrice =
-            saved?.finalPrice != null && Number.isFinite(Number(saved.finalPrice))
-              ? Math.trunc(Number(saved.finalPrice))
-              : fromInspect?.docUnitPrice != null && Number(fromInspect.docUnitPrice) > 0
-                ? Math.trunc(Number(fromInspect.docUnitPrice))
-                : line.supplyPrice > 0
-                  ? line.supplyPrice
-                  : null;
-          drafts[lineId] = linePrice != null && linePrice > 0 ? String(linePrice) : '';
-          baselines[lineId] =
-            fromInspect?.docUnitPrice != null && Number(fromInspect.docUnitPrice) > 0
-              ? String(Math.trunc(Number(fromInspect.docUnitPrice)))
-              : line.supplyPrice > 0
-                ? String(line.supplyPrice)
-                : '';
+          const lineCleared =
+            requestCleared || locallyClearedLineIdsRef.current.has(lineId);
+          if (lineCleared || !priced.has(line.lineNo)) {
+            drafts[lineId] = PRICE_PENDING_MARK;
+            baselines[lineId] = '';
+            continue;
+          }
+          const price = priced.get(line.lineNo) ?? 0;
+          drafts[lineId] = String(price);
+          baselines[lineId] = String(price);
+          confirmedSum += price;
+          anyConfirmed = true;
         }
-        // 신청 합계 키도 보관(표시용 아님)
-        drafts[item.id] =
-          current != null && current > 0
-            ? String(current)
-            : quoteStats.amountSum > 0
-              ? String(quoteStats.amountSum)
-              : '';
-        const baseline = matched ?? (quoteStats.amountSum > 0 ? quoteStats.amountSum : current);
-        baselines[item.id] = baseline != null && baseline > 0 ? String(baseline) : '';
+        if (requestCleared || !anyConfirmed) {
+          drafts[item.id] = PRICE_PENDING_MARK;
+          baselines[item.id] = '';
+        } else {
+          drafts[item.id] = String(confirmedSum);
+          baselines[item.id] = String(confirmedSum);
+        }
       } else {
-        drafts[item.id] = current != null && current > 0 ? String(current) : '';
-        const baseline = matched ?? current;
-        baselines[item.id] = baseline != null && baseline > 0 ? String(baseline) : '';
+        if (isItemStatementCleared(item) || !isItemStatementSettled(item)) {
+          // 미정산: '-' (취소 후 0으로 보이지 않음)
+          drafts[item.id] = PRICE_PENDING_MARK;
+          baselines[item.id] = '';
+        } else if (current != null && current >= 0) {
+          // 확정 메타 있는 0원은 '0'으로 표시
+          drafts[item.id] = String(current);
+          const baseline = matched ?? current;
+          baselines[item.id] =
+            baseline != null && Number.isFinite(baseline) && baseline >= 0
+              ? String(baseline)
+              : '';
+        } else {
+          drafts[item.id] = PRICE_PENDING_MARK;
+          baselines[item.id] = '';
+        }
       }
     });
+    return { drafts, baselines };
+  };
+
+  const openStatementModal = (batch: ArchiveBatch) => {
+    if (isDeptSettlement && !statementPublished) {
+      return alert('마스터가 명세표를 게시한 뒤에 명세표 대조를 사용할 수 있습니다.');
+    }
+    const { drafts, baselines } = buildStatementDraftState(batch);
     setPriceDrafts(drafts);
     setPriceBaselines(baselines);
     setStatementBatch(batch);
+    setClearStatementError(null);
   };
 
-  const isPriceDraftChanged = (itemId: string) => {
-    const cur = moneyDigitsToNumber(priceDrafts[itemId] || '');
-    const base = moneyDigitsToNumber(priceBaselines[itemId] || '');
-    if (base == null) return false; // 따라온 기준가 없으면 수정 표시 안 함
-    if (cur == null) return true; // 기준가는 있는데 비움 → 변경
-    return cur !== base;
+  /** 대조 취소 가능: 확정·숫자 있는 건. 이미 '-' 미정산이면 비활성 */
+  const itemHasStatementCompare = (item: BatchItem) => {
+    if (locallyClearedIdsRef.current.has(item.id) || isItemStatementCleared(item)) {
+      return false;
+    }
+    if (isItemStatementSettled(item)) return true;
+    if (moneyDigitsOnly(priceDrafts[item.id] || '') !== '') return true;
+    const p = Number(item.finalPrice);
+    return Number.isFinite(p) && p > 0;
+  };
+
+  const patchBatchItemCleared = (
+    batch: ArchiveBatch,
+    requestIds: string[]
+  ): ArchiveBatch => {
+    const idSet = new Set(requestIds.filter((id) => String(id || '').trim()));
+    if (idSet.size === 0) return batch;
+    const items = (batch.items || []).map((item) => {
+      if (!idSet.has(item.id)) return item;
+      // 공유 참조 오염 방지 — options 딥카피
+      let opts: Record<string, unknown> = {};
+      try {
+        opts = JSON.parse(JSON.stringify(item.options || {})) as Record<string, unknown>;
+      } catch {
+        opts = { ...((item.options || {}) as Record<string, unknown>) };
+      }
+      delete opts.inspectMatchedPrice;
+      delete opts.settlementLastEdit;
+      delete opts.statementCompareConfirmed;
+      delete opts.suppliesLineSettlements;
+      opts.statementCompareCleared = true;
+      opts.inspectStatus = 'idle';
+      const ir = opts.inspectResult;
+      if (ir && typeof ir === 'object' && !Array.isArray(ir)) {
+        const nextIr = { ...(ir as Record<string, unknown>) };
+        const itemStatus = {
+          ...((nextIr.itemStatus as Record<string, unknown>) || {}),
+          [item.id]: 'idle',
+        };
+        const itemPrice = {
+          ...((nextIr.itemPrice as Record<string, unknown>) || {}),
+        };
+        delete itemPrice[item.id];
+        nextIr.itemStatus = itemStatus;
+        nextIr.itemPrice = itemPrice;
+        opts.inspectResult = nextIr;
+      }
+      return { ...item, finalPrice: 0, options: opts };
+    });
+    const statuses = items.map((item) => {
+      if (isItemStatementCleared(item)) return 'idle';
+      const opts = (item.options || {}) as Record<string, unknown>;
+      return String(opts.inspectStatus || 'idle');
+    });
+    let inspectStatus: ArchiveBatch['inspectStatus'] = 'idle';
+    if (statuses.length > 0 && statuses.every((s) => s === 'match')) inspectStatus = 'match';
+    else if (statuses.some((s) => s === 'match' || s === 'mismatch')) inspectStatus = 'mismatch';
+    return {
+      ...batch,
+      items,
+      inspectStatus,
+    };
+  };
+
+  /** 취소한 requestId(및 지정 lineNos)만 '-' 로 변경. 다른 건은 절대 건드리지 않음. */
+  const markOnlyClearedDrafts = (
+    clearedIds: string[],
+    lineTargets?: Array<{ requestId: string; lineNos?: number[] }>
+  ) => {
+    const ids = clearedIds.map((id) => String(id || '').trim()).filter(Boolean);
+    if (ids.length === 0) return;
+    for (const id of ids) locallyClearedIdsRef.current.add(id);
+
+    setPriceDrafts((prev) => {
+      const next = { ...prev };
+      for (const id of ids) {
+        next[id] = PRICE_PENDING_MARK;
+      }
+      if (lineTargets?.length) {
+        for (const t of lineTargets) {
+          const rid = String(t.requestId || '').trim();
+          if (!rid || !t.lineNos?.length) continue;
+          for (const lineNo of t.lineNos) {
+            next[makeOfficeQuoteLineId(rid, lineNo)] = PRICE_PENDING_MARK;
+          }
+        }
+      }
+      return next;
+    });
+    setPriceBaselines((prev) => {
+      const next = { ...prev };
+      for (const id of ids) {
+        delete next[id];
+      }
+      return next;
+    });
+  };
+
+  /**
+   * 행 표시: 드래프트 숫자를 최우선.
+   * 취소(cleared) 후에도 다시 치면 숫자가 보여야 함 — cleared만 보고 '-'로 고정하면
+   * 현판·제본·기타에서 입력이 튕긴다 (사무용품 줄 입력과 동일 취지).
+   */
+  const resolveItemPriceDisplay = (item: BatchItem) => {
+    const draft = priceDrafts[item.id];
+    if (draft != null && moneyDigitsOnly(draft) !== '') {
+      return { text: formatMoneyDigits(draft), pending: false };
+    }
+    if (
+      draft === PRICE_PENDING_MARK ||
+      draft === '-' ||
+      draft === '—' ||
+      locallyClearedIdsRef.current.has(item.id) ||
+      isItemStatementCleared(item)
+    ) {
+      return { text: PRICE_PENDING_MARK, pending: true };
+    }
+    const p = Number(item.finalPrice);
+    if (Number.isFinite(p) && p > 0) {
+      return { text: formatMoneyDigits(String(Math.trunc(p))), pending: false };
+    }
+    if (isItemStatementSettled(item) && Number.isFinite(p) && p === 0) {
+      return { text: '0', pending: false };
+    }
+    return { text: PRICE_PENDING_MARK, pending: true };
+  };
+
+  const confirmClearStatementOffer = async () => {
+    const offer = clearStatementOffer;
+    const batch = statementBatch;
+    if (!offer || !batch || clearStatementBusy) return;
+    if (!canEdit) {
+      setClearStatementError('편집 권한(Edit)이 필요합니다.');
+      setClearStatementOffer(null);
+      return;
+    }
+
+    const requestIds = offer.targets
+      .map((t) => String(t.requestId || '').trim())
+      .filter(Boolean);
+    if (requestIds.length === 0) {
+      setClearStatementOffer(null);
+      setClearStatementError('취소할 신청 건을 찾을 수 없습니다.');
+      return;
+    }
+    const clearPath = isMasterDashboard ? MASTER_API_PATH : apiPath;
+    const snapshot = batch;
+    const snapshotDrafts = priceDrafts;
+    const snapshotBaselines = priceBaselines;
+    const targets = offer.targets.filter((t) => String(t.requestId || '').trim());
+    const fullIds = targets
+      .filter((t) => !t.lineNos || t.lineNos.length === 0)
+      .map((t) => String(t.requestId || '').trim())
+      .filter(Boolean);
+    const lineIds: string[] = [];
+    for (const target of targets) {
+      if (!target.lineNos || target.lineNos.length === 0) continue;
+      for (const lineNo of target.lineNos) {
+        lineIds.push(makeOfficeQuoteLineId(target.requestId, lineNo));
+      }
+    }
+
+    const rollbackClear = () => {
+      for (const id of fullIds) locallyClearedIdsRef.current.delete(id);
+      for (const id of lineIds) locallyClearedLineIdsRef.current.delete(id);
+      setStatementBatch(snapshot);
+      setBatches((prev) => prev.map((b) => (b.id === snapshot.id ? snapshot : b)));
+      setPriceDrafts(snapshotDrafts);
+      setPriceBaselines(snapshotBaselines);
+    };
+
+    // 품목 줄 취소는 그 줄만. 신청 id로 지우면 같은 건의 다른 품목까지 취소된다.
+    if (fullIds.length > 0) {
+      const optimistic = patchBatchItemCleared(batch, fullIds);
+      setStatementBatch(optimistic);
+      setBatches((prev) =>
+        prev.map((b) => (b.id === batch.id ? patchBatchItemCleared(b, fullIds) : b))
+      );
+      markOnlyClearedDrafts(fullIds);
+    }
+    if (lineIds.length > 0) {
+      for (const id of lineIds) locallyClearedLineIdsRef.current.add(id);
+      setPriceDrafts((prev) => {
+        const next = { ...prev };
+        for (const id of lineIds) next[id] = PRICE_PENDING_MARK;
+        return next;
+      });
+    }
+    setClearStatementOffer(null);
+    setClearStatementError(null);
+
+    setClearStatementBusy(true);
+    try {
+      for (const target of targets) {
+        const res = await fetch(clearPath, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'clear-statement-item',
+            batchId: batch.id,
+            requestId: target.requestId,
+            ...(target.lineNos && target.lineNos.length > 0
+              ? { lineNos: target.lineNos }
+              : {}),
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.cleared !== true) {
+          setClearStatementError(
+            String(
+              data.message ||
+                data.error ||
+                `대조 취소에 실패했습니다. (${res.status})`
+            )
+          );
+          rollbackClear();
+          return;
+        }
+      }
+      const ts = Date.now();
+      const listRes = await fetch(
+        `${apiListUrl}${apiListUrl.includes('?') ? '&' : '?'}t=${ts}`,
+        { cache: 'no-store' }
+      );
+      const listData = await listRes.json().catch(() => ({}));
+      if (listRes.ok) {
+        const rows: ArchiveBatch[] = Array.isArray(listData.batches)
+          ? listData.batches
+          : [];
+        const nextRows = lockedCategory
+          ? rows.filter((b) =>
+              (b.items || []).some((i) => i.category === lockedCategory)
+            )
+          : rows;
+        const listed =
+          fullIds.length > 0
+            ? nextRows.map((b) =>
+                b.id === batch.id ? patchBatchItemCleared(b, fullIds) : b
+              )
+            : nextRows;
+        setBatches(listed);
+        const refreshed = listed.find((b) => b.id === batch.id);
+        for (const id of lineIds) locallyClearedLineIdsRef.current.delete(id);
+        if (refreshed) {
+          setStatementBatch(refreshed);
+          const nextDraft = buildStatementDraftState(refreshed);
+          setPriceDrafts(nextDraft.drafts);
+          setPriceBaselines(nextDraft.baselines);
+        }
+      }
+    } catch {
+      setClearStatementError('서버와 통신할 수 없습니다.');
+      rollbackClear();
+    } finally {
+      setClearStatementBusy(false);
+    }
   };
 
   /** 마스터 보관함 이동 이후(또는 마스터 아카이브): 조회만 (닫기) */
@@ -2041,7 +2479,7 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
   };
 
   /** 부서 정산 → 수령검수 되돌리기 (inspection archive-batch 반대) */
-  const handleRevertToInspection = async (batch: ArchiveBatch) => {
+  const openRevertInspectionOffer = (batch: ArchiveBatch) => {
     if (!isDeptSettlement) return;
     if (!canEdit) return alert('편집 권한(Edit)이 필요합니다.');
     if (isBatchStatementConfirmed(batch)) {
@@ -2050,13 +2488,18 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
     if (isBatchMasterSettledArchived(batch)) {
       return alert('정산완료 보관함으로 이동된 묶음은 검수로 되돌릴 수 없습니다.');
     }
-    if (
-      !confirm(
-        `[${formatBatchNo(batch.id)}] 발주진행(검수) 화면으로 되돌릴까요?\n명세표 대조·검수 기록은 유지되며, 검수 탭에서 다시 볼 수 있습니다.`
-      )
-    ) {
-      return;
-    }
+    setRevertInspectionOffer(batch);
+  };
+
+  const dismissRevertInspectionOffer = () => {
+    if (revertInspectionBusy) return;
+    setRevertInspectionOffer(null);
+  };
+
+  const confirmRevertInspectionOffer = async () => {
+    const batch = revertInspectionOffer;
+    if (!batch || revertInspectionBusy) return;
+    setRevertInspectionBusy(true);
     try {
       const res = await fetch(DEPT_SETTLEMENT_API_PATH, {
         method: 'POST',
@@ -2071,13 +2514,13 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
         alert(data.message || '발주진행으로 되돌리기에 실패했습니다.');
         return;
       }
-      alert(data.message || '발주진행(검수) 화면으로 되돌렸습니다.');
+      setRevertInspectionOffer(null);
       await fetchData();
-      if (confirm('발주진행(검수) 화면으로 이동할까요?')) {
-        router.push(inspectionPath);
-      }
+      setGoInspectionOffer(true);
     } catch {
       alert('서버와 통신할 수 없습니다.');
+    } finally {
+      setRevertInspectionBusy(false);
     }
   };
 
@@ -2102,42 +2545,114 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
     for (const item of statementBatch.items || []) {
       const quoteStats = getOfficeQuoteStats(item);
       if (item.category === 'OFFICE_SUPPLIES' && quoteStats.lines.length > 0) {
-        const lineSettlements = quoteStats.lines.map((line) => {
+        const lineSettlements = quoteStats.lines.flatMap((line) => {
           const lineId = makeOfficeQuoteLineId(item.id, line.lineNo);
-          const finalPrice = Number(moneyDigitsOnly(priceDrafts[lineId] || '') || 'NaN');
-          return {
-            lineNo: line.lineNo,
-            code: line.code,
-            productName: line.productName,
-            qty: line.qty,
-            finalPrice: Number.isFinite(finalPrice) && finalPrice >= 0 ? finalPrice : 0,
-          };
+          if (isPricePendingDraft(priceDrafts[lineId])) return [];
+          const digits = moneyDigitsOnly(priceDrafts[lineId] || '');
+          if (digits === '') return [];
+          const finalPrice = Number(digits);
+          if (!Number.isFinite(finalPrice) || finalPrice < 0) return [];
+          return [
+            {
+              lineNo: line.lineNo,
+              code: line.code,
+              productName: line.productName,
+              qty: line.qty,
+              finalPrice,
+            },
+          ];
         });
+        if (lineSettlements.length === 0) continue;
         const sum = lineSettlements.reduce((s, l) => s + l.finalPrice, 0);
-        if (!lineSettlements.some((l) => l.finalPrice > 0) && sum <= 0) continue;
         const baseline = Number(moneyDigitsOnly(priceBaselines[item.id] || '') || 'NaN');
         prices.push({
           requestId: item.id,
           finalPrice: sum,
-          ...(Number.isFinite(baseline) && baseline > 0 ? { baselinePrice: baseline } : {}),
+          ...(Number.isFinite(baseline) && baseline >= 0 ? { baselinePrice: baseline } : {}),
           suppliesLineSettlements: lineSettlements,
         });
       } else {
-        const finalPrice = Number(moneyDigitsOnly(priceDrafts[item.id] || '') || 'NaN');
+        if (isPricePendingDraft(priceDrafts[item.id])) continue; // '-' 미정산 스킵
+        const digits = moneyDigitsOnly(priceDrafts[item.id] || '');
+        if (digits === '') continue;
+        const finalPrice = Number(digits);
         if (!Number.isFinite(finalPrice) || finalPrice < 0) continue;
         const baselinePrice = Number(moneyDigitsOnly(priceBaselines[item.id] || '') || 'NaN');
         prices.push({
           requestId: item.id,
           finalPrice,
-          ...(Number.isFinite(baselinePrice) && baselinePrice > 0
+          ...(Number.isFinite(baselinePrice) && baselinePrice >= 0
             ? { baselinePrice }
             : {}),
         });
       }
     }
 
+    const items = statementBatch.items || [];
+    const isItemDraftPending = (item: BatchItem) => {
+      const quoteStats = getOfficeQuoteStats(item);
+      if (item.category === 'OFFICE_SUPPLIES' && quoteStats.lines.length > 0) {
+        return quoteStats.lines.every((line) =>
+          isPricePendingDraft(
+            priceDrafts[makeOfficeQuoteLineId(item.id, line.lineNo)]
+          )
+        );
+      }
+      return isPricePendingDraft(priceDrafts[item.id]);
+    };
+
     if (prices.length === 0) {
-      return alert('저장할 단가를 입력해 주세요.');
+      const allPending =
+        items.length > 0 && items.every((item) => isItemDraftPending(item));
+      if (!allPending) {
+        return alert('저장할 단가를 입력해 주세요.');
+      }
+
+      // 전부 '-' 미정산: 취소 상태로 저장 (단가 재입력 요구하지 않음)
+      setSavingStatement(true);
+      try {
+        const clearPath = isMasterDashboard ? MASTER_API_PATH : apiPath;
+        for (const item of items) {
+          if (isItemStatementCleared(item)) continue;
+          const quoteStats = getOfficeQuoteStats(item);
+          const lineNos =
+            item.category === 'OFFICE_SUPPLIES' && quoteStats.lines.length > 0
+              ? quoteStats.lines.map((line) => line.lineNo)
+              : undefined;
+          const res = await fetch(clearPath, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'clear-statement-item',
+              batchId: statementBatch.id,
+              requestId: item.id,
+              ...(lineNos && lineNos.length > 0 ? { lineNos } : {}),
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || data.cleared !== true) {
+            alert(
+              String(
+                data.message ||
+                  data.error ||
+                  `대조 취소 저장에 실패했습니다. (${res.status})`
+              )
+            );
+            return;
+          }
+        }
+        alert('미정산(-) 상태로 저장되었습니다.');
+        setStatementBatch(null);
+        setPriceBaselines({});
+        locallyClearedIdsRef.current.clear();
+        locallyClearedLineIdsRef.current.clear();
+        await fetchData();
+      } catch {
+        alert('서버와 통신할 수 없습니다.');
+      } finally {
+        setSavingStatement(false);
+      }
+      return;
     }
 
     setSavingStatement(true);
@@ -2177,6 +2692,138 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
   return (
     <>
       <div className="w-full space-y-3">
+        {showUsageGuide && (
+          <div className="flex justify-end relative z-[60]" ref={guideRef}>
+            <button
+              type="button"
+              aria-expanded={guideOpen}
+              aria-haspopup="dialog"
+              onClick={() => setGuideOpen((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium border shadow-sm transition-colors whitespace-nowrap ${
+                guideOpen
+                  ? 'bg-amber-100 border-amber-300 text-amber-900'
+                  : 'bg-white border-slate-200 text-slate-700 hover:bg-amber-50 hover:border-amber-200 hover:text-amber-900'
+              }`}
+            >
+              <span aria-hidden>💡</span>
+              사용안내
+            </button>
+            {guideOpen ? (
+              isMasterDashboard ? (
+                <div
+                  role="dialog"
+                  aria-label="마스터 대시보드 사용안내"
+                  className="absolute right-0 top-full mt-1.5 z-50 w-[min(26rem,calc(100vw-2rem))] max-h-[min(70vh,32rem)] overflow-y-auto rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-[11px] font-medium text-amber-900 leading-relaxed shadow-lg"
+                >
+                  <p className="text-[10px] font-black text-amber-800 mb-1.5 tracking-tight">
+                    마스터 대시보드 · 사용방법
+                  </p>
+                  <p className="text-[11px] font-medium text-amber-900/95 mb-2.5">
+                    경영기획센터에서 분류별 명세표를 게시·관리합니다.
+                  </p>
+                  <div className="space-y-3 text-amber-900/95">
+                    <div className="border-t border-amber-200/80 pt-2.5 space-y-1.5">
+                      <p className="font-black text-amber-900">[알람]</p>
+                      <ul className="space-y-1.5 pl-0 list-none">
+                        <li>
+                          분류별{' '}
+                          <span className="font-black">명세 게시</span> 또는{' '}
+                          <span className="font-black">관리자 메모</span>를 올리면, 해당
+                          라인(사무용품·현판·제본·기타제작물){' '}
+                          <span className="font-black">명세대조(settlement) Special</span>{' '}
+                          담당자에게 홈 알람이 갑니다.
+                        </li>
+                        <li>
+                          일반 Edit 권한만 있는 사용자에게는 알람이 가지 않습니다.
+                        </li>
+                      </ul>
+                    </div>
+                    <div className="border-t border-amber-200/80 pt-2.5 space-y-1.5">
+                      <p className="text-[10px] font-black text-amber-800 tracking-tight">
+                        *참고
+                      </p>
+                      <ul className="space-y-1 pl-0 list-none">
+                        <li>
+                          <span className="font-black">게시 전</span>: 부서 명세대조에서
+                          검수·수기 대조가 비활성입니다.
+                        </li>
+                        <li>
+                          <span className="font-black">게시 후</span>: 부서 담당자가 명세
+                          대조를 진행할 수 있습니다.
+                        </li>
+                      </ul>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div
+                  role="dialog"
+                  aria-label="명세대조 사용안내"
+                  className="absolute right-0 top-full mt-1.5 z-50 w-[min(26rem,calc(100vw-2rem))] max-h-[min(70vh,32rem)] overflow-y-auto rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-[11px] font-medium text-amber-900 leading-relaxed shadow-lg"
+                >
+                  <p className="text-[10px] font-black text-amber-800 mb-1.5 tracking-tight">
+                    명세대조 · 사용방법
+                  </p>
+                  <p className="text-[11px] font-medium text-amber-900/95 mb-2.5">
+                    각 부서의 발주 담당자가 진행합니다.
+                    <br />
+                    경영기획센터가 명세표를 게시한 뒤 이용할 수 있습니다.
+                  </p>
+                  <div className="space-y-3 text-amber-900/95">
+                    <div className="border-t border-amber-200/80 pt-2.5 space-y-1.5">
+                      <p className="font-black text-amber-900">[명세 대조]</p>
+                      <ol className="list-decimal pl-3.5 space-y-1.5">
+                        <li>
+                          하단 표 묶음 체크 후{' '}
+                          <span className="font-black">[선택건 파일로 검수]</span>로 게시된
+                          명세서와 대조할수 있습니다.
+                        </li>
+                        <li>
+                          <span className="font-black">[명세표 수기대조]</span> 게시된
+                          거래서를 다운받아{' '}
+                          <span className="font-black">[명세표 수기 대조]</span>로 단가를
+                          입력·저장합니다.
+                        </li>
+                        <li>
+                          <span className="font-black">[명세표 수기대조]</span> 건별{' '}
+                          <span className="font-black">[취소]</span>로 대조
+                          해제가능합니다.
+                        </li>
+                        <li>
+                          명세 대조·검수에 반영되는 내용은 경영기획센터 보드와 내용이
+                          즉시 연동됩니다.
+                        </li>
+                        <li>
+                          <span className="font-black">[5.명세대조 완료보관함]</span>
+                          경영기획센터에서 대조확인 완료시 이관합니다.
+                        </li>
+                      </ol>
+                    </div>
+                    <div className="border-t border-amber-200/80 pt-2.5 space-y-1.5">
+                      <p className="text-[10px] font-black text-amber-800 tracking-tight">
+                        *참고
+                      </p>
+                      <ul className="space-y-1 pl-0 list-none">
+                        <li>
+                          <span className="font-black">명세표 미게시</span>: 마스터 게시 전
+                          — 검수·수기 대조가 비활성입니다.
+                        </li>
+                        <li>
+                          <span className="font-black">발주담당자</span>: 발주진행보드에서
+                          발주확정 및 명세대조 이동한 담당자입니다.
+                        </li>
+                        <li>
+                          <span className="font-black">대조 확정됨</span>: 파일 검수 일치
+                          또는 수기 대조 저장이 완료된 상태입니다.
+                        </li>
+                      </ul>
+                    </div>
+                  </div>
+                </div>
+              )
+            ) : null}
+          </div>
+        )}
         {/* 거래명세표 등록·목록 — 정산 화면만 (정산완료 보관함/아카이브 제외) */}
         {!isSettledArchiveView && (
         <div className="rounded-2xl border border-indigo-100 bg-gradient-to-r from-indigo-50/80 via-white to-indigo-50/50 p-4 shadow-sm flex gap-3 items-stretch">
@@ -2845,30 +3492,36 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                   ))}
                 </select>
               </div>
-              <div className="relative w-32 h-7">
-                <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 text-[10px] leading-none pointer-events-none">
-                  👤
-                </span>
-                <input
-                  type="text"
-                  placeholder="대상자 검색..."
-                  value={searchUserQuery}
-                  onChange={(e) => setSearchUserQuery(e.target.value)}
-                  className="w-full h-7 box-border pl-7 pr-3 py-0 bg-white border border-indigo-200 rounded-lg text-[11px] font-medium outline-none focus:border-indigo-500 shadow-sm transition-colors"
-                />
-              </div>
-              <div className="relative w-36 h-7">
-                <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 text-[10px] leading-none pointer-events-none">
-                  📝
-                </span>
-                <input
-                  type="text"
-                  placeholder="제목 검색..."
-                  value={searchTitleQuery}
-                  onChange={(e) => setSearchTitleQuery(e.target.value)}
-                  className="w-full h-7 box-border pl-7 pr-3 py-0 bg-white border border-indigo-200 rounded-lg text-[11px] font-medium outline-none focus:border-indigo-500 shadow-sm transition-colors"
-                />
-              </div>
+              {!hideArchivePersonTitleSearch && (
+                <>
+                  <div className="relative w-32 h-7">
+                    <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 text-[10px] leading-none pointer-events-none">
+                      👤
+                    </span>
+                    <input
+                      type="text"
+                      placeholder={
+                        useApplicantSearchLabel ? '신청자 검색...' : '대상자 검색...'
+                      }
+                      value={searchUserQuery}
+                      onChange={(e) => setSearchUserQuery(e.target.value)}
+                      className="w-full h-7 box-border pl-7 pr-3 py-0 bg-white border border-indigo-200 rounded-lg text-[11px] font-medium outline-none focus:border-indigo-500 shadow-sm transition-colors"
+                    />
+                  </div>
+                  <div className="relative w-36 h-7">
+                    <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 text-[10px] leading-none pointer-events-none">
+                      📝
+                    </span>
+                    <input
+                      type="text"
+                      placeholder="제목 검색..."
+                      value={searchTitleQuery}
+                      onChange={(e) => setSearchTitleQuery(e.target.value)}
+                      className="w-full h-7 box-border pl-7 pr-3 py-0 bg-white border border-indigo-200 rounded-lg text-[11px] font-medium outline-none focus:border-indigo-500 shadow-sm transition-colors"
+                    />
+                  </div>
+                </>
+              )}
             </div>
           </div>
 
@@ -2903,40 +3556,43 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                   <colgroup>
                     {isDeptSettlement ? (
                       <>
-                        {/* NO · 발주번호 · 발주서 · 확정일 · 담당 · 검수 · 수기 · 관리 */}
+                        {/* NO · 발주번호 · 발주서 · 외주사 · 확정일 · 담당 · 검수 · 수기 · 관리 */}
                         <col className="w-[4%]" />
-                        <col className="w-[18%]" />
-                        <col className="w-[18%]" />
-                        <col className="w-[10%]" />
-                        <col className="w-[10%]" />
-                        <col className="w-[18%]" />
-                        <col className="w-[18%]" />
+                        <col className="w-[16%]" />
+                        <col className="w-[14%]" />
+                        <col className="w-[12%]" />
+                        <col className="w-[9%]" />
+                        <col className="w-[9%]" />
+                        <col className="w-[16%]" />
+                        <col className="w-[16%]" />
                         <col className="w-[4%]" />
                       </>
                     ) : canExpandBatchDetail ? (
                       <>
                         {/* 마스터(현판·제본·제작): 신청상세 펼침 유지 + 관리 액션 폭 */}
                         <col className="w-[3%]" />
+                        <col className="w-[12%]" />
+                        <col className="w-[12%]" />
+                        <col className="w-[11%]" />
+                        <col className="w-[10%]" />
+                        <col className="w-[7%]" />
+                        <col className="w-[7%]" />
                         <col className="w-[13%]" />
                         <col className="w-[13%]" />
-                        <col className="w-[13%]" />
-                        <col className="w-[8%]" />
-                        <col className="w-[8%]" />
-                        <col className="w-[14.5%]" />
-                        <col className="w-[14.5%]" />
-                        <col className="w-[13%]" />
+                        <col className="w-[12%]" />
                       </>
                     ) : (
                       <>
-                        {/* 마스터 사무문구: 신청상세 없음 */}
+                        {/* 마스터: 신청상세 없음 · 외주사 포함 */}
                         <col className="w-[4%]" />
-                        <col className="w-[16%]" />
-                        <col className="w-[16%]" />
-                        <col className="w-[9%]" />
-                        <col className="w-[9%]" />
-                        <col className="w-[16%]" />
-                        <col className="w-[16%]" />
                         <col className="w-[14%]" />
+                        <col className="w-[12%]" />
+                        <col className="w-[12%]" />
+                        <col className="w-[8%]" />
+                        <col className="w-[8%]" />
+                        <col className="w-[15%]" />
+                        <col className="w-[15%]" />
+                        <col className="w-[12%]" />
                       </>
                     )}
                   </colgroup>
@@ -2948,14 +3604,16 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                     <col className="w-[4%]" />
                     {canExpandBatchDetail ? (
                       <>
-                        <col className="w-[18%]" />
-                        <col className="w-[24%]" />
-                        <col className="w-[10%]" />
-                        <col className="w-[12%]" />
+                        <col className="w-[16%]" />
+                        <col className="w-[22%]" />
+                        <col className="w-[9%]" />
+                        <col className="w-[11%]" />
+                        <col className="w-[11%]" />
                         {showOrderManagerColumn && <col className="w-[10%]" />}
                       </>
                     ) : (
                       <>
+                        <col />
                         <col />
                         <col />
                         <col />
@@ -2983,6 +3641,7 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                           1 + // 발주번호
                           (canExpandBatchDetail ? 1 : 0) +
                           1 + // 발주서
+                          1 + // 외주사
                           1 + // 발주확정일
                           (showOrderManagerColumn ? 1 : 0)
                         }
@@ -3000,11 +3659,11 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                               명세 대조·검수
                               {isMasterDashboard ? (
                                 <span className="text-indigo-600 font-medium">
-                                  (각 부서보드와 연동)
+                                  (각 부서보드와 연동) (Edit)
                                 </span>
                               ) : isDeptSettlement ? (
                                 <span className="text-indigo-600 font-medium">
-                                  (경영기획센터 보드 연동)
+                                  (경영기획센터 보드 연동) (Edit)
                                 </span>
                               ) : null}
                             </span>
@@ -3120,6 +3779,11 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                       </div>
                     </th>
                     {showGroupedSettlementTable && (
+                      <th className="h-12 px-1 text-center whitespace-nowrap min-w-[5.5rem]">
+                        외주사
+                      </th>
+                    )}
+                    {showGroupedSettlementTable && (
                       <th
                         className={`h-12 px-1 text-center whitespace-nowrap ${
                           !showOrderManagerColumn ? 'border-r border-slate-300' : ''
@@ -3150,8 +3814,8 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                             </span>
                           </div>
                         </th>
-                        <th className="h-12 px-1 text-left">처리자</th>
-                        <th className="h-12 w-28 px-1 text-center">완료처리일자</th>
+                        <th className="h-12 px-1 text-left">확인자</th>
+                        <th className="h-12 w-28 px-1 text-center">완료일자</th>
                       </>
                     )}
                     {showInspectStatusColumn && (
@@ -3159,11 +3823,6 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                         <div className="flex flex-col items-center justify-center gap-1 px-0.5 py-1">
                           <span className="inline-flex items-center justify-center gap-0.5 whitespace-nowrap">
                             명세서 업로드 검수
-                            {isMasterDashboard && (
-                              <span className="text-[12px] font-medium text-indigo-700/80 normal-case tracking-normal">
-                                (Edit)
-                              </span>
-                            )}
                           </span>
                           <button
                             type="button"
@@ -3209,11 +3868,6 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                       <th className="h-12 w-[132px] min-w-[132px] px-1 text-center border-r border-slate-300">
                         <div className="flex flex-col items-center justify-center gap-0.5 leading-tight">
                           <span className="whitespace-nowrap">명세표 수기 대조</span>
-                          {isMasterDashboard && (
-                            <span className="text-[12px] font-medium text-indigo-700/80 normal-case tracking-normal whitespace-nowrap">
-                              (Edit)
-                            </span>
-                          )}
                         </div>
                       </th>
                     )}
@@ -3229,8 +3883,8 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                     )}
                     {showArchiveMetaColumns && (
                       <>
-                        <th className="h-12 px-1 text-left">처리자</th>
-                        <th className="h-12 px-1 text-center">완료처리일자</th>
+                        <th className="h-12 px-1 text-left">확인자</th>
+                        <th className="h-12 px-1 text-center">완료일자</th>
                       </>
                     )}
                     {isDeptSettlement && (
@@ -3259,13 +3913,13 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                             ? (showBatchSelect ? 1 : 0) +
                               2 + // NO · 발주번호
                               (canExpandBatchDetail ? 1 : 0) +
-                              2 + // 발주서 · 발주확정일
+                              3 + // 발주서 · 외주사 · 발주확정일
                               (showOrderManagerColumn ? 1 : 0) +
                               (showArchiveAmountColumn ? 1 : 0) +
                               (showArchiveMetaColumns ? 2 : 0)
                             : canExpandBatchDetail
-                              ? 10
-                              : 8
+                              ? 11
+                              : 9
                         }
                         className="p-16 text-center text-slate-400 text-[11px] font-medium"
                       >
@@ -3408,7 +4062,7 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                                       title="묶음 안 PDF는 합본, 엑셀은 취합 발주서 시트 1개만 받습니다."
                                       className="h-7 box-border inline-flex items-center justify-center px-2.5 text-[12px] font-medium rounded-lg whitespace-nowrap transition-colors bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 disabled:opacity-60"
                                     >
-                                      {busy ? '취합 중…' : '발주서 보기'}
+                                      📥 발주서 다운
                                     </button>
                                   );
                                 }
@@ -3419,11 +4073,19 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                                     title="발주서 엑셀 다운로드"
                                     className="h-7 box-border inline-flex items-center justify-center px-2.5 text-[12px] font-medium rounded-lg whitespace-nowrap transition-colors bg-white hover:bg-slate-50 text-slate-700 border border-slate-200"
                                   >
-                                    발주서 보기
+                                    📥 발주서 다운
                                   </button>
                                 );
                               })()}
                             </td>
+                            {showGroupedSettlementTable && (
+                              <td
+                                className="px-1 text-center text-slate-800 whitespace-nowrap truncate max-w-[8rem]"
+                                title={(batch.vendors || []).filter(Boolean).join(', ') || ''}
+                              >
+                                {(batch.vendors || []).filter(Boolean).join(', ') || '-'}
+                              </td>
+                            )}
                             {showGroupedSettlementTable && (
                               <td
                                 className={`px-1 text-center text-slate-800 whitespace-nowrap ${
@@ -3486,10 +4148,7 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                               <td className="px-1 text-center">
                                 {(() => {
                                   const inspect = getBatchInspectStatus(batch);
-                                  const confirmed =
-                                    inspect === 'match' ||
-                                    isBatchHandConfirmed(batch) ||
-                                    isBatchCompareConfirmed(batch);
+                                  const confirmed = isBatchStatementConfirmed(batch);
                                   const { matchCount, mismatchCount } =
                                     getBatchInspectCounts(batch);
                                   return (
@@ -3536,16 +4195,22 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                             {showStatementCompareColumn && (
                               <td className="px-1 text-center border-r border-slate-300">
                                 {(() => {
-                                  const handConfirmed = isBatchHandConfirmed(batch);
+                                  const allSettled = batchAllItemsSettled(batch);
+                                  const handConfirmed =
+                                    allSettled && isBatchHandConfirmed(batch);
                                   const compareConfirmed =
-                                    !handConfirmed && isBatchCompareConfirmed(batch);
+                                    allSettled &&
+                                    !handConfirmed &&
+                                    isBatchCompareConfirmed(batch);
                                   const inspectMatched =
-                                    getBatchInspectStatus(batch) === 'match';
+                                    allSettled && getBatchInspectStatus(batch) === 'match';
                                   const label = '명세표 수기 대조';
                                   const locked = !settlementActionsEnabled;
                                   const editBlocked = !canEdit;
+                                  /** 4코너·마스터 공통: 한 건이라도 취소·미확정이면 수기 대조 버튼 */
                                   const confirmed =
-                                    handConfirmed || compareConfirmed || inspectMatched;
+                                    allSettled &&
+                                    (handConfirmed || compareConfirmed || inspectMatched);
                                   if (confirmed) {
                                     return (
                                       <button
@@ -3766,7 +4431,7 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                                 <td className="h-9 px-2 text-left whitespace-nowrap">관리번호</td>
                                 {likeSettlementCols ? (
                                   <>
-                                    {/* 신청상세 | 발주서(빈칸) | 발주확정일=신청일 | (담당=신청자) 또는 금액칸에 신청자+원문 */}
+                                    {/* 신청상세 | 발주서(빈칸) | 외주사 | 발주확정일=신청일 | (담당=신청자) */}
                                     <td className="h-9 px-2 text-left whitespace-nowrap">
                                       관리용 제목
                                     </td>
@@ -3774,6 +4439,11 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                                       className="h-9 px-0"
                                       aria-hidden
                                     />
+                                    {showGroupedSettlementTable && (
+                                      <td className="h-9 px-1 text-center text-slate-400">
+                                        —
+                                      </td>
+                                    )}
                                     {showGroupedSettlementTable && (
                                       <td
                                         className={`h-9 px-1 text-center whitespace-nowrap ${
@@ -3955,13 +4625,13 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                                 ? (showBatchSelect ? 1 : 0) +
                                   2 + // NO · 발주번호
                                   (canExpandBatchDetail ? 1 : 0) +
-                                  2 + // 발주서 · 발주확정일
+                                  3 + // 발주서 · 외주사 · 발주확정일
                                   (showOrderManagerColumn ? 1 : 0) +
                                   (showArchiveAmountColumn ? 1 : 0) +
                                   (showArchiveMetaColumns ? 2 : 0)
-                                : 10;
-                              /** 발주서다운 · (발주확정일) · 발주담당자 */
-                              const officeQuoteColSpan = 3;
+                                : 11;
+                              /** 발주서다운 · 외주사 · (발주확정일) · 발주담당자 */
+                              const officeQuoteColSpan = showGroupedSettlementTable ? 4 : 3;
 
                               if (item.category === 'OFFICE_SUPPLIES') {
                                 const canForceEdit =
@@ -4364,6 +5034,11 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                                         aria-hidden
                                       />
                                       {showGroupedSettlementTable && (
+                                        <td className="px-1 text-center text-slate-300 bg-slate-50/80">
+                                          —
+                                        </td>
+                                      )}
+                                      {showGroupedSettlementTable && (
                                         <td
                                           className={`px-1 text-center text-slate-800 whitespace-nowrap tabular-nums bg-slate-50/80 ${
                                             !showOrderManagerColumn
@@ -4512,7 +5187,54 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
 
       {statementBatch && (
         <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-3xl max-h-[90vh] overflow-y-auto border border-slate-200">
+          <div className="relative bg-white rounded-2xl shadow-2xl w-full max-w-3xl max-h-[90vh] overflow-y-auto border border-slate-200">
+          {clearStatementOffer && (
+            <div className="absolute inset-0 z-[50] flex items-center justify-center p-4 bg-slate-900/45 backdrop-blur-[1px] rounded-2xl">
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="clear-statement-offer-title"
+                className="w-full max-w-md rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="px-6 pt-6 pb-4 space-y-2">
+                  <h3
+                    id="clear-statement-offer-title"
+                    className="text-base font-black text-slate-900 leading-snug"
+                  >
+                    이 건의 명세 대조를 취소하시겠습니까?
+                  </h3>
+                  <p className="text-sm font-semibold text-slate-600 leading-relaxed">
+                    <span className="font-black text-slate-800">
+                      {clearStatementOffer.label}
+                    </span>{' '}
+                    단가가 <strong>-</strong> 로 바뀌며 미정산 처리됩니다.
+                  </p>
+                </div>
+                <div className="px-6 pb-6 flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={clearStatementBusy}
+                    onClick={() => {
+                      if (clearStatementBusy) return;
+                      setClearStatementOffer(null);
+                    }}
+                    className="min-w-[4.5rem] px-4 py-2.5 rounded-xl text-xs font-black bg-slate-100 text-slate-700 hover:bg-slate-200 transition-colors disabled:opacity-50"
+                  >
+                    아니요
+                  </button>
+                  <button
+                    type="button"
+                    disabled={clearStatementBusy}
+                    onClick={() => void confirmClearStatementOffer()}
+                    className="min-w-[4.5rem] px-4 py-2.5 rounded-xl text-xs font-black bg-emerald-600 text-white hover:bg-emerald-700 transition-colors disabled:opacity-50"
+                  >
+                    {clearStatementBusy ? '처리 중…' : '네'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
             <div className="p-6 border-b border-slate-100">
               <h3 className="text-base font-black text-slate-900">명세표 대조</h3>
               <p className="text-xs text-slate-500 mt-1.5 font-semibold">
@@ -4526,11 +5248,16 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                   : '외주 명세 단가를 건별로 입력합니다.'}
               </p>
               {!isStatementModalReadOnly && (
-              <p className="text-[10px] font-bold text-amber-700/90 mt-1.5">
-                ※ 명세표 검수에서 따라온 단가와 <strong>다른 숫자</strong>로 저장한 칸만{' '}
-                <span className="rounded px-1 bg-amber-100 border border-amber-200">주황</span>
-                으로 남습니다. 같은 숫자로 되돌리면 표시되지 않습니다.
+              <p className="text-[10px] font-bold text-slate-500 mt-1.5">
+                ※ 건별 <strong className="text-slate-700">대조 취소</strong> 시 단가는{' '}
+                <strong className="text-slate-700">-</strong> 로 바뀌며 미정산입니다. (숫자{' '}
+                <strong className="text-slate-700">0</strong> 은 정상 확정값입니다.)
               </p>
+              )}
+              {clearStatementError && (
+                <p className="text-[11px] font-bold text-rose-600 mt-2">
+                  {clearStatementError}
+                </p>
               )}
             </div>
             <div className="p-6 overflow-x-auto space-y-3">
@@ -4670,6 +5397,9 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                         <th className="h-10 px-2 text-left">제품명</th>
                         <th className="h-10 px-2 text-center">수량</th>
                         <th className="h-10 px-2 text-right w-[140px]">정산금액(원)</th>
+                        {!isStatementModalReadOnly && (
+                          <th className="h-10 px-2 text-center w-[72px]">대조</th>
+                        )}
                       </>
                     ) : (
                       <>
@@ -4680,6 +5410,9 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                         <th className="h-10 px-2 text-left">제목</th>
                         <th className="h-10 px-2 text-center">수량</th>
                         <th className="h-10 px-2 text-right w-[140px]">정산단가(원)</th>
+                        {!isStatementModalReadOnly && (
+                          <th className="h-10 px-2 text-center w-[72px]">대조</th>
+                        )}
                       </>
                     )}
                   </tr>
@@ -4687,19 +5420,34 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                 <tbody className="divide-y divide-slate-100 font-bold text-slate-700">
                   {useOfficeLines
                     ? officeRows.map((row, idx) => {
+                        const memberPending = (m: { lineId: string }) => {
+                          const draft = priceDrafts[m.lineId];
+                          if (draft != null && moneyDigitsOnly(draft) !== '') return false;
+                          if (locallyClearedLineIdsRef.current.has(m.lineId)) return true;
+                          const parsed = parseOfficeQuoteLineId(m.lineId);
+                          if (
+                            parsed &&
+                            (locallyClearedIdsRef.current.has(parsed.requestId) ||
+                              (statementBatch.items || []).some(
+                                (it) =>
+                                  it.id === parsed.requestId &&
+                                  isItemStatementCleared(it)
+                              ))
+                          ) {
+                            return true;
+                          }
+                          return isPricePendingDraft(draft);
+                        };
+                        const rowPending = row.members.every((m) => memberPending(m));
                         const rowSum = row.members.reduce((s, m) => {
+                          if (memberPending(m)) return s;
                           const n = moneyDigitsToNumber(priceDrafts[m.lineId] || '');
                           return s + (n ?? 0);
                         }, 0);
-                        const changed = row.members.some((m) =>
-                          isPriceDraftChanged(m.lineId)
-                        );
-                        const hasBaseline = row.members.some(
-                          (m) => !!priceBaselines[m.lineId]
-                        );
-                        const digits = moneyDigitsOnly(
-                          rowSum > 0 ? String(rowSum) : ''
-                        );
+                        const canClearRow =
+                          !isStatementModalReadOnly &&
+                          !rowPending &&
+                          row.members.some((m) => !memberPending(m));
                         return (
                         <tr key={row.key} className="h-12">
                           <td className="px-2 text-center text-[11px] font-mono text-slate-500 tabular-nums">
@@ -4720,23 +5468,47 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                           <td className="px-2 text-right">
                             <input
                               type="text"
-                              inputMode="numeric"
+                              inputMode={rowPending ? 'text' : 'numeric'}
                               readOnly={isStatementModalReadOnly}
-                              value={formatMoneyDigits(digits)}
+                              value={
+                                rowPending
+                                  ? PRICE_PENDING_MARK
+                                  : formatMoneyDigits(String(rowSum))
+                              }
                               title={
                                 isStatementModalReadOnly
                                   ? '조회 전용'
-                                  : changed
-                                    ? '견적/검수 기준과 다른 값으로 수정됨'
-                                    : hasBaseline
-                                      ? '견적·검수 기준과 동일'
-                                      : '금액 미입력'
+                                  : rowPending
+                                    ? '미정산 (-)'
+                                    : '정산금액 입력'
                               }
                               onChange={(e) => {
                                 if (isStatementModalReadOnly) return;
+                                const raw = e.target.value.trim();
+                                if (
+                                  raw === '' ||
+                                  raw === '-' ||
+                                  raw === '—' ||
+                                  raw === PRICE_PENDING_MARK
+                                ) {
+                                  for (const m of row.members) {
+                                    locallyClearedLineIdsRef.current.add(m.lineId);
+                                  }
+                                  setPriceDrafts((prev) => {
+                                    const next = { ...prev };
+                                    for (const m of row.members) {
+                                      next[m.lineId] = PRICE_PENDING_MARK;
+                                    }
+                                    return next;
+                                  });
+                                  return;
+                                }
+                                for (const m of row.members) {
+                                  locallyClearedLineIdsRef.current.delete(m.lineId);
+                                }
                                 const distributed = distributeMergedAmount(
                                   row.members,
-                                  moneyDigitsOnly(e.target.value)
+                                  moneyDigitsOnly(raw)
                                 );
                                 setPriceDrafts((prev) => ({
                                   ...prev,
@@ -4746,13 +5518,51 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                               className={`w-full rounded-lg px-2 py-1.5 text-right text-[11px] font-mono outline-none transition-colors ${
                                 isStatementModalReadOnly
                                   ? 'bg-slate-50 border border-slate-200 text-slate-600 cursor-default'
-                                  : changed
-                                    ? 'bg-amber-50 border-2 border-amber-400 text-amber-950 focus:border-amber-500 focus:ring-1 focus:ring-amber-200'
+                                  : rowPending
+                                    ? 'bg-amber-50/80 border border-dashed border-amber-300 text-slate-500 font-black focus:border-indigo-400 focus:text-slate-800'
                                     : 'bg-slate-50 border border-slate-200 text-slate-800 focus:border-indigo-400'
                               }`}
-                              placeholder="0"
+                              placeholder="-"
                             />
                           </td>
+                          {!isStatementModalReadOnly && (
+                            <td className="px-2 text-center">
+                              <button
+                                type="button"
+                                disabled={!canEdit || !canClearRow || clearStatementBusy}
+                                title={
+                                  !canEdit
+                                    ? '편집 권한 필요'
+                                    : canClearRow
+                                      ? '이 품목의 대조·검수 반영을 취소합니다'
+                                      : '취소할 대조 금액이 없습니다'
+                                }
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  const byReq = new Map<string, number[]>();
+                                  for (const m of row.members) {
+                                    const parsed = parseOfficeQuoteLineId(m.lineId);
+                                    if (!parsed) continue;
+                                    const list = byReq.get(parsed.requestId) || [];
+                                    list.push(parsed.lineNo);
+                                    byReq.set(parsed.requestId, list);
+                                  }
+                                  const targets = [...byReq.entries()].map(
+                                    ([requestId, lineNos]) => ({ requestId, lineNos })
+                                  );
+                                  if (targets.length === 0) return;
+                                  setClearStatementOffer({
+                                    label: row.productName || row.code || `NO ${idx + 1}`,
+                                    targets,
+                                  });
+                                }}
+                                className="px-2 py-1 rounded-lg text-[10px] font-black text-rose-600 bg-rose-50 border border-rose-200 hover:bg-rose-100 disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
+                              >
+                                취소
+                              </button>
+                            </td>
+                          )}
                         </tr>
                         );
                       })
@@ -4771,42 +5581,107 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                       </td>
                       <td className="px-2 text-right">
                         {(() => {
-                          const changed = isPriceDraftChanged(item.id);
-                          const digits = moneyDigitsOnly(priceDrafts[item.id] || '');
+                          const { text, pending } = resolveItemPriceDisplay(item);
                           return (
                             <input
                               type="text"
-                              inputMode="numeric"
+                              inputMode={pending ? 'text' : 'numeric'}
                               readOnly={isStatementModalReadOnly}
-                              value={formatMoneyDigits(digits)}
+                              value={text}
                               title={
                                 isStatementModalReadOnly
                                   ? '조회 전용'
-                                  : changed
-                                    ? '검수 따라온 단가와 다른 값으로 수정됨'
-                                    : priceBaselines[item.id]
-                                      ? '검수에서 따라온 단가와 동일'
-                                      : '단가 미입력'
+                                  : pending
+                                    ? '미정산 (-)'
+                                    : '정산단가 입력'
                               }
                               onChange={(e) => {
                                 if (isStatementModalReadOnly) return;
+                                const raw = e.target.value.trim();
+                                if (
+                                  raw === '' ||
+                                  raw === '-' ||
+                                  raw === '—' ||
+                                  raw === PRICE_PENDING_MARK
+                                ) {
+                                  locallyClearedIdsRef.current.add(item.id);
+                                  setPriceDrafts((prev) => ({
+                                    ...prev,
+                                    [item.id]: PRICE_PENDING_MARK,
+                                  }));
+                                  return;
+                                }
+                                locallyClearedIdsRef.current.delete(item.id);
+                                const digits = moneyDigitsOnly(raw);
                                 setPriceDrafts((prev) => ({
                                   ...prev,
-                                  [item.id]: moneyDigitsOnly(e.target.value),
+                                  [item.id]:
+                                    digits === '' ? PRICE_PENDING_MARK : digits,
                                 }));
+                                // 재입력 시 서버 취소 플래그 잔상 제거 (저장 시에도 확정 가능)
+                                if (isItemStatementCleared(item)) {
+                                  setStatementBatch((prev) => {
+                                    if (!prev) return prev;
+                                    return {
+                                      ...prev,
+                                      items: (prev.items || []).map((it) => {
+                                        if (it.id !== item.id) return it;
+                                        const opts = {
+                                          ...((it.options || {}) as Record<string, unknown>),
+                                        };
+                                        delete opts.statementCompareCleared;
+                                        return { ...it, options: opts };
+                                      }),
+                                    };
+                                  });
+                                }
                               }}
                               className={`w-full rounded-lg px-2 py-1.5 text-right text-[11px] font-mono outline-none transition-colors ${
                                 isStatementModalReadOnly
                                   ? 'bg-slate-50 border border-slate-200 text-slate-600 cursor-default'
-                                  : changed
-                                    ? 'bg-amber-50 border-2 border-amber-400 text-amber-950 focus:border-amber-500 focus:ring-1 focus:ring-amber-200'
+                                  : pending
+                                    ? 'bg-amber-50/80 border border-dashed border-amber-300 text-slate-500 font-black focus:border-indigo-400 focus:text-slate-800'
                                     : 'bg-slate-50 border border-slate-200 text-slate-800 focus:border-indigo-400'
                               }`}
-                              placeholder="0"
+                              placeholder="-"
                             />
                           );
                         })()}
                       </td>
+                      {!isStatementModalReadOnly && (
+                        <td className="px-2 text-center">
+                          <button
+                            type="button"
+                            disabled={
+                              !canEdit ||
+                              !itemHasStatementCompare(item) ||
+                              clearStatementBusy
+                            }
+                            title={
+                              !canEdit
+                                ? '편집 권한 필요'
+                                : itemHasStatementCompare(item)
+                                  ? '이 건의 대조·검수 반영을 취소합니다'
+                                  : '취소할 대조 금액이 없습니다'
+                            }
+                            onClick={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setClearStatementOffer({
+                                label:
+                                  String(item.postNumber || '').trim() ||
+                                  item.title ||
+                                  item.userName ||
+                                  '신청 건',
+                                targets: [{ requestId: item.id }],
+                              });
+                            }}
+                            className="px-2 py-1 rounded-lg text-[10px] font-black text-rose-600 bg-rose-50 border border-rose-200 hover:bg-rose-100 disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
+                          >
+                            취소
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>
@@ -5153,14 +6028,97 @@ function DeptArchivePanelContent({ variant = 'dept' }: DeptArchivePanelProps) {
                 const batch = actionMenuBatch;
                 setActionMenu(null);
                 if (!batch) return;
-                void handleRevertToInspection(batch);
+                openRevertInspectionOffer(batch);
               }}
             >
-              ↺ 발주진행 · 이전 단계 복구
+              ↺ 명세대조 전 발주진행 단계로 복구
             </button>
           </div>,
           document.body
         )}
+
+      {revertInspectionOffer && (
+        <div className="fixed inset-0 z-[140] flex items-center justify-center p-4 bg-slate-900/45 backdrop-blur-[1px]">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="revert-inspection-offer-title"
+            className="w-full max-w-md rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
+          >
+            <div className="px-6 pt-6 pb-4 space-y-2">
+              <h3
+                id="revert-inspection-offer-title"
+                className="text-base font-black text-slate-900 leading-snug"
+              >
+                발주진행(검수)으로 되돌리시겠습니까?
+              </h3>
+              <p className="text-sm font-semibold text-slate-600 leading-relaxed">
+                명세표 대조·검수 기록은 유지되며, 검수 탭에서 다시 볼 수 있습니다.
+              </p>
+            </div>
+            <div className="px-6 pb-6 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={revertInspectionBusy}
+                onClick={dismissRevertInspectionOffer}
+                className="min-w-[4.5rem] px-4 py-2.5 rounded-xl text-xs font-black bg-slate-100 text-slate-700 hover:bg-slate-200 transition-colors disabled:opacity-50"
+              >
+                아니요
+              </button>
+              <button
+                type="button"
+                disabled={revertInspectionBusy}
+                onClick={() => void confirmRevertInspectionOffer()}
+                className="min-w-[4.5rem] px-4 py-2.5 rounded-xl text-xs font-black bg-emerald-600 text-white hover:bg-emerald-700 transition-colors disabled:opacity-50"
+              >
+                {revertInspectionBusy ? '처리 중…' : '네'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {goInspectionOffer && (
+        <div className="fixed inset-0 z-[140] flex items-center justify-center p-4 bg-slate-900/45 backdrop-blur-[1px]">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="go-inspection-offer-title"
+            className="w-full max-w-md rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
+          >
+            <div className="px-6 pt-6 pb-4 space-y-2">
+              <h3
+                id="go-inspection-offer-title"
+                className="text-base font-black text-slate-900 leading-snug"
+              >
+                발주진행(검수) 화면으로 이동하시겠습니까?
+              </h3>
+              <p className="text-sm font-semibold text-slate-600 leading-relaxed">
+                아니요를 누르면 현재 명세대조 화면에 머무릅니다.
+              </p>
+            </div>
+            <div className="px-6 pb-6 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setGoInspectionOffer(false)}
+                className="min-w-[4.5rem] px-4 py-2.5 rounded-xl text-xs font-black bg-slate-100 text-slate-700 hover:bg-slate-200 transition-colors"
+              >
+                아니요
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setGoInspectionOffer(false);
+                  router.push(inspectionPath);
+                }}
+                className="min-w-[4.5rem] px-4 py-2.5 rounded-xl text-xs font-black bg-emerald-600 text-white hover:bg-emerald-700 transition-colors"
+              >
+                네
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {detailItem && (
         <ProductionRequestDetailModal

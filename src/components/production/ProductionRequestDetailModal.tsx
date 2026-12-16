@@ -3,7 +3,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { getKSTDateString } from '@/utils/dateUtils';
-import { displaySignValidPeriod, formatPrintItemInfoSpec } from '@/lib/production-sign-excel';
+import {
+  displaySignValidPeriod,
+  formatJebonCertPhaseForDisplay,
+  formatPrintItemInfoSpec,
+} from '@/lib/production-sign-excel';
 import {
   filterSelectableProductionCompanyAddresses,
   isHqReceiveShip,
@@ -112,8 +116,23 @@ function formatJebonSpecBrief(
   return [mode, page].filter(Boolean).join(' · ') || null;
 }
 
-/** 신청 탭(ProductionApplyForm) jebonFormSteps와 동일 번호 체계 */
-function getJebonFormSteps() {
+/** 신청 탭(ProductionApplyForm) jebonFormSteps와 동일 번호 체계 — 일반제본은 인증 단계 스킵 */
+function getJebonFormSteps(isNormal: boolean) {
+  if (isNormal) {
+    return {
+      certType: 1,
+      certPhase: 0,
+      building: 2,
+      coverDate: 3,
+      size: 4,
+      cover: 5,
+      inner: 6,
+      bindMethod: 7,
+      printSide: 8,
+      customRequest: 9,
+      formTitle: 10,
+    };
+  }
   return {
     certType: 1,
     certPhase: 2,
@@ -122,8 +141,10 @@ function getJebonFormSteps() {
     size: 5,
     cover: 6,
     inner: 7,
-    customRequest: 8,
-    formTitle: 9,
+    bindMethod: 8,
+    printSide: 9,
+    customRequest: 10,
+    formTitle: 11,
   };
 }
 
@@ -329,11 +350,11 @@ export default function ProductionRequestDetailModal({
         ? detailDraft?.options?.certType
         : detailItem?.options?.certType
       : null;
-  const jebonFormSteps = useMemo(
-    () => getJebonFormSteps(),
-    [jebonDetailCertType]
-  );
   const jebonIsNormal = isJebonNormalCert(jebonDetailCertType);
+  const jebonFormSteps = useMemo(
+    () => getJebonFormSteps(jebonIsNormal),
+    [jebonIsNormal]
+  );
   const selectedDraftPrintItem = useMemo(() => {
     if (detailItem?.category !== 'PRINT') return null;
     const draftId = detailDraft?.options?.printItemId;
@@ -657,6 +678,14 @@ export default function ProductionRequestDetailModal({
             shippingAddress,
           }),
       ...(detailItem.category === 'SIGN' ? { formattedValidPeriod } : {}),
+      ...(detailItem.category === 'JEBON'
+        ? {
+            coverPageFromAttachment: true,
+            coverPageCount: '',
+            innerPageFromAttachment: true,
+            innerPageCount: '',
+          }
+        : {}),
     };
 
     setDetailSaving(true);
@@ -1086,8 +1115,14 @@ export default function ProductionRequestDetailModal({
                     <DetailSectionTitle title="📚 제본 인쇄 도서 제작 명세" />
                     {detailEditing ? (
                       <div className="space-y-6">
-                        {/* 1·2 제본 종류 / 인증 단계 */}
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        {/* 1·2 제본 종류 / 인증 단계(일반제본은 스킵) */}
+                        <div
+                          className={
+                            jebonIsNormal
+                              ? 'grid grid-cols-1 gap-4'
+                              : 'grid grid-cols-1 md:grid-cols-2 gap-4'
+                          }
+                        >
                           <div>
                             <label className="block text-[10px] font-black text-slate-400 mb-1">
                               {jebonFormSteps.certType}. 제본 종류 선택
@@ -1097,13 +1132,16 @@ export default function ProductionRequestDetailModal({
                               onChange={(e) => {
                                 const nextLabel = e.target.value;
                                 const nextIsNormal = isJebonNormalCert(nextLabel);
+                                const prevPhase = String(
+                                  detailDraft?.options?.certPhase || ''
+                                ).trim();
                                 patchDraftOptions({
                                   certType: nextLabel,
                                   certPhase: nextIsNormal
-                                    ? '해당없음'
-                                    : detailDraft?.options?.certPhase === '해당없음'
+                                    ? ''
+                                    : !prevPhase || prevPhase === '해당없음'
                                       ? '예비인증'
-                                      : detailDraft?.options?.certPhase || '예비인증',
+                                      : prevPhase,
                                 });
                               }}
                               className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold outline-none cursor-pointer"
@@ -1118,32 +1156,32 @@ export default function ProductionRequestDetailModal({
                                 ))}
                             </select>
                           </div>
+                          {!jebonIsNormal && (
                           <div>
                             <label className="block text-[10px] font-black text-slate-400 mb-1">
                               {jebonFormSteps.certPhase}. 인증의 단계
                             </label>
                             <select
                               value={
-                                detailDraft?.options?.certPhase ||
-                                (jebonIsNormal ? '해당없음' : '예비인증')
+                                detailDraft?.options?.certPhase || '예비인증'
                               }
                               onChange={(e) =>
                                 patchDraftOptions({ certPhase: e.target.value })
                               }
                               className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold outline-none cursor-pointer"
                             >
-                              <option value="해당없음">해당없음</option>
                               <option value="예비인증">예비인증</option>
                               <option value="본인증">본인증</option>
                             </select>
                           </div>
+                          )}
                         </div>
 
                         {/* 3·4 프로젝트명 / 표지 일자 */}
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                           <div>
                             <label className="block text-[10px] font-black text-slate-400 mb-1">
-                              {jebonFormSteps.building}. 프로젝트명/건물명/표지제목
+                              {jebonFormSteps.building}. 원고명(프로젝트명/건물명)
                             </label>
                             <input
                               type="text"
@@ -1181,7 +1219,7 @@ export default function ProductionRequestDetailModal({
                         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
                           <div className="bg-slate-50/50 p-3 rounded-2xl border border-slate-200 space-y-2">
                             <div className="text-[10px] font-black text-slate-500">
-                              {jebonFormSteps.size}. 판형
+                              {jebonFormSteps.size}. 판형사이즈
                             </div>
                             <input
                               type="text"
@@ -1210,39 +1248,17 @@ export default function ProductionRequestDetailModal({
                               <select
                                 value={detailDraft?.options?.coverColor || '컬러'}
                                 onChange={(e) =>
-                                  patchDraftOptions({ coverColor: e.target.value })
+                                  patchDraftOptions({
+                                    coverColor: e.target.value,
+                                    coverPageFromAttachment: true,
+                                    coverPageCount: '',
+                                  })
                                 }
                                 className="w-[4.5rem] bg-white border border-slate-200 rounded-lg px-1.5 py-1.5 text-xs font-bold outline-none"
                               >
                                 <option value="컬러">컬러</option>
                                 <option value="흑백">흑백</option>
                               </select>
-                              {!detailDraft?.options?.coverPageFromAttachment && (
-                                <input
-                                  type="number"
-                                  value={detailDraft?.options?.coverPageCount || ''}
-                                  onChange={(e) =>
-                                    patchDraftOptions({ coverPageCount: e.target.value })
-                                  }
-                                  placeholder="면수"
-                                  className="w-14 bg-white border border-slate-200 rounded-lg px-1.5 py-1.5 text-xs outline-none text-right"
-                                />
-                              )}
-                              <label className="inline-flex items-center gap-0.5 text-[10px] font-bold text-slate-500">
-                                <input
-                                  type="checkbox"
-                                  checked={!!detailDraft?.options?.coverPageFromAttachment}
-                                  onChange={(e) =>
-                                    patchDraftOptions({
-                                      coverPageFromAttachment: e.target.checked,
-                                      coverPageCount: e.target.checked
-                                        ? ''
-                                        : detailDraft?.options?.coverPageCount || '',
-                                    })
-                                  }
-                                />
-                                첨부파일
-                              </label>
                             </div>
                           </div>
                           <div className="p-3 rounded-2xl border border-slate-200 bg-slate-50/50 space-y-2">
@@ -1253,64 +1269,83 @@ export default function ProductionRequestDetailModal({
                               <select
                                 value={detailDraft?.options?.innerColor || '흑백'}
                                 onChange={(e) =>
-                                  patchDraftOptions({ innerColor: e.target.value })
+                                  patchDraftOptions({
+                                    innerColor: e.target.value,
+                                    innerPageFromAttachment: true,
+                                    innerPageCount: '',
+                                  })
                                 }
                                 className="w-[4.5rem] bg-white border border-slate-200 rounded-lg px-1.5 py-1.5 text-xs font-bold outline-none"
                               >
                                 <option value="흑백">흑백</option>
                                 <option value="컬러">컬러</option>
                               </select>
-                              {!detailDraft?.options?.innerPageFromAttachment && (
-                                <input
-                                  type="number"
-                                  value={detailDraft?.options?.innerPageCount || ''}
-                                  onChange={(e) =>
-                                    patchDraftOptions({ innerPageCount: e.target.value })
-                                  }
-                                  placeholder="면수"
-                                  className="w-14 bg-white border border-slate-200 rounded-lg px-1.5 py-1.5 text-xs outline-none text-right"
-                                />
-                              )}
-                              <label className="inline-flex items-center gap-0.5 text-[10px] font-bold text-slate-500">
-                                <input
-                                  type="checkbox"
-                                  checked={!!detailDraft?.options?.innerPageFromAttachment}
-                                  onChange={(e) =>
-                                    patchDraftOptions({
-                                      innerPageFromAttachment: e.target.checked,
-                                      innerPageCount: e.target.checked
-                                        ? ''
-                                        : detailDraft?.options?.innerPageCount || '',
-                                    })
-                                  }
-                                />
-                                첨부파일
-                              </label>
                             </div>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                          <div>
+                            <label className="block text-[10px] font-black text-slate-400 mb-1">
+                              {jebonFormSteps.bindMethod}. 제본방식
+                            </label>
+                            <select
+                              value={detailDraft?.options?.jebonBindMethod || '링'}
+                              onChange={(e) =>
+                                patchDraftOptions({ jebonBindMethod: e.target.value })
+                              }
+                              className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold outline-none cursor-pointer"
+                            >
+                              <option value="링">링</option>
+                              <option value="책자">책자</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-black text-slate-400 mb-1">
+                              {jebonFormSteps.printSide}. 인쇄방식
+                            </label>
+                            <select
+                              value={detailDraft?.options?.jebonPrintSide || '양면'}
+                              onChange={(e) =>
+                                patchDraftOptions({ jebonPrintSide: e.target.value })
+                              }
+                              className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold outline-none cursor-pointer"
+                            >
+                              <option value="양면">양면</option>
+                              <option value="단면">단면</option>
+                            </select>
                           </div>
                         </div>
                       </div>
                     ) : (
                       <div className="space-y-6">
-                        {/* 1·2 */}
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        {/* 1·2 — 일반제본은 인증 단계 행 생략 */}
+                        <div
+                          className={
+                            jebonIsNormal
+                              ? 'grid grid-cols-1 gap-4'
+                              : 'grid grid-cols-1 md:grid-cols-2 gap-4'
+                          }
+                        >
                           <DetailRow
                             label={`${jebonFormSteps.certType}. 제본 종류 선택`}
                             value={detailItem.options?.certType}
                           />
-                          <DetailRow
-                            label={`${jebonFormSteps.certPhase}. 인증의 단계`}
-                            value={
-                              detailItem.options?.certPhase ||
-                              (jebonIsNormal ? '해당없음' : undefined)
-                            }
-                          />
+                          {!jebonIsNormal && (
+                            <DetailRow
+                              label={`${jebonFormSteps.certPhase}. 인증의 단계`}
+                              value={formatJebonCertPhaseForDisplay(
+                                detailItem.options?.certType,
+                                detailItem.options?.certPhase
+                              )}
+                            />
+                          )}
                         </div>
 
                         {/* 3·4 */}
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                           <DetailRow
-                            label={`${jebonFormSteps.building}. 프로젝트명/건물명/표지제목`}
+                            label={`${jebonFormSteps.building}. 원고명(프로젝트명/건물명)`}
                             value={
                               detailItem.options?.jebonBuildingName ||
                               detailItem.options?.coverName
@@ -1325,7 +1360,7 @@ export default function ProductionRequestDetailModal({
                         {/* 5·6·7 — 값만 한 줄 */}
                         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
                           <DetailRow
-                            label={`${jebonFormSteps.size}. 판형`}
+                            label={`${jebonFormSteps.size}. 판형사이즈`}
                             value={formatJebonSizeBrief(
                               detailItem.options as Record<string, unknown>
                             )}
@@ -1345,6 +1380,17 @@ export default function ProductionRequestDetailModal({
                               detailItem.options?.innerPageFromAttachment,
                               detailItem.options?.innerPageCount
                             )}
+                          />
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                          <DetailRow
+                            label={`${jebonFormSteps.bindMethod}. 제본방식`}
+                            value={detailItem.options?.jebonBindMethod}
+                          />
+                          <DetailRow
+                            label={`${jebonFormSteps.printSide}. 인쇄방식`}
+                            value={detailItem.options?.jebonPrintSide}
                           />
                         </div>
                       </div>

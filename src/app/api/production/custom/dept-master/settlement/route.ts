@@ -19,6 +19,13 @@ import {
   productionDeptFamilyPaths,
   resolveAccessibleProductionCategories,
 } from '@/lib/production-line';
+import { applyClearStatementItemMatch } from '@/lib/production-clear-statement-match';
+import { compareProductionSettlementBatches } from '@/lib/production-batch-order';
+import {
+  applyInspectSnapshotToRequest,
+  applyStatementMatchOptions,
+} from '@/lib/production-persist-inspect';
+import { buildProductionActorStamp } from '@/lib/production-shipping';
 
 export const dynamic = 'force-dynamic';
 
@@ -151,27 +158,20 @@ async function persistInspectBatches(
     for (const item of items) {
       if (isMasterSettledArchived(item.options)) continue;
       const prevOpts = asOptionsRecord(item.options);
-      const resultObj =
-        inspectResult && typeof inspectResult === 'object'
-          ? (inspectResult as Record<string, any>)
-          : null;
-      const itemStatus = resultObj?.itemStatus?.[item.id] || inspectStatus;
-      const itemPrice = Number(resultObj?.itemPrice?.[item.id] || 0);
-
-      const nextOpts = {
-        ...prevOpts,
-        inspectStatus: itemStatus,
+      const applied = applyInspectSnapshotToRequest({
+        prevOpts,
+        requestId: item.id,
+        batchInspectStatus: inspectStatus,
         inspectFileName,
         inspectResult,
         inspectedAt,
-        ...(itemPrice > 0 ? { inspectMatchedPrice: itemPrice } : {}),
-      };
+      });
 
       await prisma.productionRequest.update({
         where: { id: item.id },
         data: {
-          options: asInputJson(nextOpts),
-          ...(itemPrice > 0 ? { finalPrice: itemPrice } : {}),
+          options: asInputJson(applied.options),
+          ...(applied.finalPrice != null ? { finalPrice: applied.finalPrice } : {}),
         },
       });
     }
@@ -305,19 +305,7 @@ export async function GET() {
         };
       })
       .filter((b) => !b.masterSettledArchived)
-      .sort((a, b) => {
-        const ta = a.dispatchedAt
-          ? new Date(a.dispatchedAt).getTime()
-          : a.archivedAt
-            ? new Date(a.archivedAt).getTime()
-            : 0;
-        const tb = b.dispatchedAt
-          ? new Date(b.dispatchedAt).getTime()
-          : b.archivedAt
-            ? new Date(b.archivedAt).getTime()
-            : 0;
-        return tb - ta;
-      });
+      .sort(compareProductionSettlementBatches);
 
     return NextResponse.json({
       batches,
@@ -417,14 +405,7 @@ export async function POST(req: Request) {
         return NextResponse.json({ message: '대조할 단가 정보가 없습니다.' }, { status: 400 });
       }
 
-      const { getKSTDateString } = await import('@/utils/dateUtils');
-      const settlementLastEdit = {
-        date: getKSTDateString(),
-        userName: String(auth.user?.name || '').trim() || '-',
-        deptName: String(
-          (auth.user as { unit?: { unit_name?: string | null } | null })?.unit?.unit_name || ''
-        ).trim(),
-      };
+      const settlementLastEdit = buildProductionActorStamp(auth.user);
 
       let updated = 0;
       for (const row of prices) {
@@ -459,20 +440,15 @@ export async function POST(req: Request) {
         }
         const existingMatched = Number(prevOpts.inspectMatchedPrice);
         const inspectMatchedPrice =
-          Number.isFinite(existingMatched) && existingMatched > 0
+          Number.isFinite(existingMatched) && existingMatched >= 0
             ? Math.trunc(existingMatched)
             : baselinePrice;
-        const nextOpts = {
-          ...prevOpts,
-          inspectStatus: finalPrice > 0 ? 'match' : prevOpts.inspectStatus || 'idle',
+        const nextOpts = applyStatementMatchOptions({
+          prevOpts,
           settlementLastEdit,
-          ...(inspectMatchedPrice != null
-            ? { inspectMatchedPrice }
-            : {}),
-          ...(Array.isArray(row?.suppliesLineSettlements)
-            ? { suppliesLineSettlements: row.suppliesLineSettlements }
-            : {}),
-        };
+          inspectMatchedPrice,
+          suppliesLineSettlements: row?.suppliesLineSettlements,
+        });
 
         const result = await prisma.productionRequest.updateMany({
           where: {
@@ -499,6 +475,86 @@ export async function POST(req: Request) {
         message: `${updated}건 명세표 대조(단가)를 저장했습니다.`,
         count: updated,
         settlementLastEdit,
+      });
+    }
+
+    // 명세표 수기 대조·업로드 검수 반영 건별 취소
+    if (action === 'clear-statement-item') {
+      const auth = await authorizeAnyMenuPaths(SETTLEMENT_WRITE_PATHS, { requireEditor: true });
+      const allowedCategories = resolveAccessibleProductionCategories(auth, 'settlement', {
+        requireEditor: true,
+      });
+      const scope = buildSettlementScope(auth);
+      if (!scope || isProductionScopeEmpty(scope)) {
+        return NextResponse.json(
+          { message: PRODUCTION_NO_UNIT_MESSAGE },
+          { status: 403 }
+        );
+      }
+      const scopeWhere = buildProductionDeptScopeWhere(scope);
+      const categoryWhere = productionCategoryWhere(allowedCategories);
+
+      const batchId = String(body.batchId || '').trim();
+      const requestId = String(body.requestId || '').trim();
+      const lineNosRaw = Array.isArray(body.lineNos) ? body.lineNos : null;
+      const lineNos =
+        lineNosRaw == null
+          ? null
+          : lineNosRaw
+              .map((n: unknown) => Number(n))
+              .filter((n: number) => Number.isFinite(n));
+
+      if (!batchId || !requestId) {
+        return NextResponse.json(
+          { message: '묶음 번호와 신청 건이 필요합니다.' },
+          { status: 400 }
+        );
+      }
+
+      const item = await prisma.productionRequest.findFirst({
+        where: {
+          AND: [
+            {
+              id: requestId,
+              batchId,
+              isArchived: true,
+              status: 'VERIFIED',
+            },
+            ...(scopeWhere ? [scopeWhere] : []),
+            ...(categoryWhere ? [categoryWhere] : []),
+          ],
+        },
+        select: { options: true, unitId: true, deptName: true, category: true },
+      });
+      if (!item || !assertRowInDeptScope(scope, item)) {
+        return NextResponse.json(
+          { message: '담당 부서 범위의 정산 건만 대조를 취소할 수 있습니다.' },
+          { status: 400 }
+        );
+      }
+      const prevOpts = asOptionsRecord(item.options);
+      if (prevOpts.masterSettledArchived === true) {
+        return NextResponse.json(
+          { message: '정산완료 보관함으로 이동된 건은 대조를 취소할 수 없습니다.' },
+          { status: 400 }
+        );
+      }
+
+      const cleared = applyClearStatementItemMatch(prevOpts, requestId, lineNos);
+
+      await prisma.productionRequest.update({
+        where: { id: requestId },
+        data: {
+          finalPrice: cleared.finalPrice,
+          options: asInputJson(cleared.options),
+        },
+      });
+
+      return NextResponse.json({
+        message: '해당 건의 명세 대조를 취소했습니다.',
+        requestId,
+        finalPrice: cleared.finalPrice,
+        cleared: true,
       });
     }
 
@@ -613,15 +669,7 @@ export async function POST(req: Request) {
         );
       }
 
-      const { getKSTDateString } = await import('@/utils/dateUtils');
-      const settlementMovedBy = {
-        date: getKSTDateString(),
-        userName: String(auth.user?.name || '').trim() || '-',
-        deptName: String(
-          (auth.user as { unit?: { unit_name?: string | null } | null })?.unit?.unit_name ||
-            ''
-        ).trim(),
-      };
+      const settlementMovedBy = buildProductionActorStamp(auth.user);
       const settlementMovedAt = new Date().toISOString();
 
       let updated = 0;
@@ -650,7 +698,7 @@ export async function POST(req: Request) {
     return NextResponse.json(
       {
         message:
-          '지원하지 않는 요청입니다. (inspect | statement-match | archive-batch | revert-to-inspection)',
+          '지원하지 않는 요청입니다. (inspect | statement-match | clear-statement-item | archive-batch | revert-to-inspection)',
       },
       { status: 400 }
     );

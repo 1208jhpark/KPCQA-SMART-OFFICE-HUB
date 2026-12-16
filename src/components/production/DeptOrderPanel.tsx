@@ -30,6 +30,7 @@ import ProductionBatchShippingModal, {
 } from '@/components/production/ProductionBatchShippingModal';
 import {
   displaySignValidPeriod,
+  formatJebonCertPhaseForDisplay,
   formatPrintItemInfoSpec,
 } from '@/lib/production-sign-excel';
 import {
@@ -151,6 +152,12 @@ export default function DeptOrderPanel() {
     null
   );
   const actionMenuRef = useRef<HTMLDivElement | null>(null);
+  /** 관리액션 케밥 확인 팝업 (아니요/네) */
+  const [manageActionOffer, setManageActionOffer] = useState<{
+    kind: 'cancel' | 'revert';
+    row: ProductionRequestRow;
+  } | null>(null);
+  const [manageActionBusy, setManageActionBusy] = useState(false);
   /** 사용안내 팝오버 (businesscard/my-page 동일 스타일) */
   const [guideOpen, setGuideOpen] = useState(false);
   const guideRef = useRef<HTMLDivElement | null>(null);
@@ -163,10 +170,15 @@ export default function DeptOrderPanel() {
   /** 단일발주: 세부명세·배송지 재확인 후 발주 */
   const [singleOrderReview, setSingleOrderReview] = useState<SingleOrderReviewState | null>(null);
 
-  /** 부서 발주 관리액션: Interface Edit 있을 때만 (없으면 버튼 회색) */
+  /** 발주서 생성·대기열 이동 등: Interface Edit */
   const canAct = useMemo(() => {
     if (!currentUser || !interfaceConfig) return false;
     return resolveInterfaceEditState(currentUser, interfaceConfig).isEditor;
+  }, [currentUser, interfaceConfig]);
+  /** 관리액션(케밥: 신청취소/반려·묶음발주 취소): Access(페이지 진입) 허용 */
+  const canManageAction = useMemo(() => {
+    if (!currentUser || !interfaceConfig) return false;
+    return true;
   }, [currentUser, interfaceConfig]);
   const { editorNames } = useDeptAssignees(MENU_PATH);
 
@@ -470,14 +482,11 @@ export default function DeptOrderPanel() {
     productionLine === 'print';
   const hideSourceReview = false;
 
-  const handleCancelConfirm = async (row: ProductionRequestRow) => {
-    if (
-      !confirm(
-        `[${row.postNumber}] ${row.userName} 님 신청을 취소할까요?\n취소 후 신청대기판 목록에서 제거됩니다.`
-      )
-    ) {
-      return;
-    }
+  const openCancelOffer = (row: ProductionRequestRow) => {
+    setManageActionOffer({ kind: 'cancel', row });
+  };
+
+  const executeCancelRequest = async (row: ProductionRequestRow) => {
     setActionBusyId(row.id);
     try {
       const res = await fetch('/api/production/custom/dept-master/order', {
@@ -488,7 +497,7 @@ export default function DeptOrderPanel() {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         alert(data.message || '신청취소 처리에 실패했습니다.');
-        return;
+        return false;
       }
       setRequests((prev) => prev.filter((r) => r.id !== row.id));
       setSelectedIds((prev) => {
@@ -496,8 +505,10 @@ export default function DeptOrderPanel() {
         next.delete(row.id);
         return next;
       });
+      return true;
     } catch {
       alert('서버와 통신할 수 없습니다.');
+      return false;
     } finally {
       setActionBusyId(null);
     }
@@ -676,36 +687,15 @@ export default function DeptOrderPanel() {
     });
     if (ids.length === 0) return alert('발주대기(접수완료) 건을 선택해 주세요.');
 
-    if (
-      !confirm(
-        [
-          `선택한 ${ids.length}건을 묶음 발주 처리할까요?`,
-          '배송주소 설정 후 다음 탭으로 이동합니다.',
-        ].join('\n')
-      )
-    ) {
-      return;
-    }
-
-    /** 실배송지 기입력이어도 세부명세 모달을 반드시 연다 (바로 inspection 이동 금지) */
+    /** 브라우저 confirm 없이 세부명세·배송지 모달만 연다 (발주는 모달에서 확정) */
     setShippingCancelRevertIds([]);
     setPendingOrderIds(ids);
     setBatchShippingOpen(true);
   };
 
-  /** 접수대기 → 접수(ACCEPTED) 후 바로 개별발주(검수 탭) */
+  /** 접수대기 → 접수(ACCEPTED) 후 배송지 모달(또는 기입력 시 확인 모달) */
   const handleDirectSingleOrder = async (row: ProductionRequestRow) => {
     if (row.status !== PRODUCTION_STATUS.PENDING) return;
-    if (
-      !confirm(
-        [
-          `[${row.postNumber}] 단일발주서 생성 처리할까요?`,
-          '배송주소 설정 후 다음 탭으로 이동합니다.',
-        ].join('\n')
-      )
-    ) {
-      return;
-    }
     setActionBusyId(row.id);
     let approved = false;
     try {
@@ -768,15 +758,13 @@ export default function DeptOrderPanel() {
     }
   };
 
-  const handleRevertAccept = async (item: ProductionRequestRow) => {
+  const openRevertOffer = (item: ProductionRequestRow) => {
     if (item.status !== PRODUCTION_STATUS.ACCEPTED) return;
-    if (
-      !confirm(
-        `[${item.postNumber}] 묶음발주 대기열에서 제외하고 신청검토로 되돌릴까요?`
-      )
-    ) {
-      return;
-    }
+    setManageActionOffer({ kind: 'revert', row: item });
+  };
+
+  const executeRevertAccept = async (item: ProductionRequestRow) => {
+    if (item.status !== PRODUCTION_STATUS.ACCEPTED) return false;
     setActionBusyId(item.id);
     try {
       const res = await fetch('/api/production/custom/dept-master/order', {
@@ -787,7 +775,7 @@ export default function DeptOrderPanel() {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         alert(data.message || '신청검토 복귀에 실패했습니다.');
-        return;
+        return false;
       }
       setRequests((prev) =>
         prev.map((r) => (r.id === item.id ? { ...r, status: PRODUCTION_STATUS.PENDING } : r))
@@ -797,15 +785,37 @@ export default function DeptOrderPanel() {
         next.delete(item.id);
         return next;
       });
+      return true;
     } catch {
       alert('서버와 통신할 수 없습니다.');
+      return false;
     } finally {
       setActionBusyId(null);
     }
   };
 
+  const dismissManageActionOffer = () => {
+    if (manageActionBusy) return;
+    setManageActionOffer(null);
+  };
+
+  const confirmManageActionOffer = async () => {
+    const offer = manageActionOffer;
+    if (!offer || manageActionBusy) return;
+    setManageActionBusy(true);
+    try {
+      const ok =
+        offer.kind === 'cancel'
+          ? await executeCancelRequest(offer.row)
+          : await executeRevertAccept(offer.row);
+      if (ok) setManageActionOffer(null);
+    } finally {
+      setManageActionBusy(false);
+    }
+  };
+
   const openActionMenu = (e: React.MouseEvent<HTMLButtonElement>, id: string) => {
-    if (!canAct) return;
+    if (!canManageAction) return;
     const width = 220;
     const r = e.currentTarget.getBoundingClientRect();
     setActionMenu((prev) =>
@@ -826,12 +836,17 @@ export default function DeptOrderPanel() {
       return;
     }
 
+    const revertIds = shippingCancelRevertIds;
+
     /** 전부 실배송지 입력건 — 기존 배송지 유지하고 발주 */
     if (batchShippingUnenteredCount === 0) {
+      /** 단일: 모달에 이미 명세·배송지 확인됨 → 재확인 창 없이 바로 발주 */
       if (ids.length === 1) {
-        const row = pendingOrderRequests[0];
-        setBatchShippingOpen(false);
-        setSingleOrderReview({ row });
+        const ordered = await executeBatchOrder(ids);
+        if (!ordered && revertIds.length > 0) {
+          await revertAcceptedToPending(revertIds);
+          setShippingCancelRevertIds([]);
+        }
         return;
       }
       if (
@@ -841,7 +856,6 @@ export default function DeptOrderPanel() {
       ) {
         return;
       }
-      const revertIds = shippingCancelRevertIds;
       const ordered = await executeBatchOrder(ids);
       if (!ordered && revertIds.length > 0) {
         await revertAcceptedToPending(revertIds);
@@ -857,11 +871,13 @@ export default function DeptOrderPanel() {
       return;
     }
 
-    /** 단일: 배송지 입력 후 세부명세·배송지 재확인 */
+    /** 단일: 「배송지 적용 후 발주」한 번으로 바로 발주 */
     if (ids.length === 1) {
-      const row = pendingOrderRequests[0];
-      setBatchShippingOpen(false);
-      setSingleOrderReview({ row, shipping, scope });
+      const ordered = await executeBatchOrder(ids, shipping, scope);
+      if (!ordered && revertIds.length > 0) {
+        await revertAcceptedToPending(revertIds);
+        setShippingCancelRevertIds([]);
+      }
       return;
     }
 
@@ -885,7 +901,6 @@ export default function DeptOrderPanel() {
     ) {
       return;
     }
-    const revertIds = shippingCancelRevertIds;
     const ordered = await executeBatchOrder(ids, shipping, scope);
     if (!ordered && revertIds.length > 0) {
       await revertAcceptedToPending(revertIds);
@@ -957,7 +972,7 @@ export default function DeptOrderPanel() {
                   </p>
                   <ol className="list-decimal pl-3.5 space-y-1.5">
                     <li>
-                      <span className="font-black">[원문검토 · 수정가능]</span> 클릭하여 제출 원문을
+                      <span className="font-black">[원문검토]</span> 클릭하여 제출 원문을
                       검토합니다.
                     </li>
                     <li>
@@ -975,7 +990,7 @@ export default function DeptOrderPanel() {
                   </p>
                   <ol className="list-decimal pl-3.5 space-y-1.5">
                     <li>
-                      <span className="font-black">[원문검토 · 수정가능]</span> 클릭하여 제출 원문을
+                      <span className="font-black">[원문검토]</span> 클릭하여 제출 원문을
                       검토합니다.
                     </li>
                     <li>
@@ -1187,15 +1202,15 @@ export default function DeptOrderPanel() {
           ) : (
             <table className="w-full table-fixed text-left border-collapse">
               <colgroup>
-                {/* 공정상태 열이 표 가로 중앙 부근에서 시작하도록 앞쪽 합 ≈ 50% */}
-                <col style={{ width: '2.75rem' }} />
-                {!hideManageNumber ? <col style={{ width: '8%' }} /> : null}
-                <col style={{ width: '7%' }} />
-                <col style={{ width: hideManageNumber ? '8%' : '7%' }} />
-                <col style={{ width: hideManageNumber ? '18%' : '16%' }} />
-                <col style={{ width: '4.25rem' }} />
-                <col style={{ width: '8%' }} />
-                <col style={{ width: '7%' }} />
+                <col style={{ width: '2.5rem' }} />
+                {!hideManageNumber ? <col style={{ width: '7%' }} /> : null}
+                <col style={{ width: '5.5%' }} />
+                <col style={{ width: hideManageNumber ? '7%' : '6%' }} />
+                {/* 관리용 제목 — 수량·외주·공정 축소분 확보 */}
+                <col style={{ width: hideManageNumber ? '28%' : '26%' }} />
+                <col style={{ width: '3rem' }} />
+                <col style={{ width: '5rem' }} />
+                <col style={{ width: '5rem' }} />
                 {!hideSourceReview ? <col style={{ width: '9.5rem' }} /> : null}
                 {isReviewStage ? (
                   <>
@@ -1203,7 +1218,6 @@ export default function DeptOrderPanel() {
                     <col style={{ width: '9.25rem' }} />
                   </>
                 ) : (
-                  /* 신청검토 액션 2열 합(6.25+9.25)과 동일 → 앞쪽 열·공정상태 위치 맞춤 */
                   <col style={{ width: '15.5rem' }} />
                 )}
                 <col style={{ width: '2.5rem' }} />
@@ -1245,10 +1259,10 @@ export default function DeptOrderPanel() {
                   >
                     {isReviewStage ? (
                       <div className="flex flex-col items-center gap-1 px-1">
-                        <span>관리액션</span>
+                        <span>발주서 생성 관리(Edit)</span>
                         <div
                           className="flex w-full max-w-full items-center"
-                          title="관리 액션 진행"
+                          title="발주서 생성 관리"
                           aria-hidden
                         >
                           <div className="h-2.5 flex-1 rounded-l-full bg-indigo-500/80" />
@@ -1265,7 +1279,7 @@ export default function DeptOrderPanel() {
                           <div className="h-0 w-0 border-x-[7px] border-x-transparent border-b-[10px] border-b-indigo-500/80" />
                           <div className="h-2.5 w-2 rounded-b-full bg-indigo-500/80" />
                         </div>
-                        <span>관리액션</span>
+                        <span>발주서 생성 관리(Edit)</span>
                         <input
                           type="checkbox"
                           className="w-3 h-3 accent-indigo-600 rounded cursor-pointer"
@@ -1385,7 +1399,7 @@ export default function DeptOrderPanel() {
                               onClick={() => setDetailItem(item)}
                               className="px-2.5 py-1 text-[12px] font-medium rounded-lg shadow-sm transition-colors bg-rose-600 text-white hover:bg-rose-700 whitespace-nowrap"
                             >
-                              원문검토 · 수정가능
+                              원문검토
                             </button>
                           ) : (
                             <button
@@ -1404,7 +1418,7 @@ export default function DeptOrderPanel() {
                               <button
                                 type="button"
                                 disabled={!canAct || ordering || actionBusyId === item.id}
-                                title={'접수 후 바로 단일발주서 생성(검수 탭)'}
+                                title="세부명세 확인 후 단일발주 (발주는 확인 화면에서 진행)"
                                 onClick={() => handleDirectSingleOrder(item)}
                                 className={`inline-flex items-center gap-1 px-2 py-1 text-[12px] font-medium rounded-lg transition-colors whitespace-nowrap ${
                                   canAct
@@ -1442,11 +1456,11 @@ export default function DeptOrderPanel() {
                               <button
                                 type="button"
                                 data-action-kebab
-                                disabled={!canAct || ordering || actionBusyId === item.id}
-                                title={!canAct ? '처리 권한 필요' : '더보기'}
+                                disabled={!canManageAction || ordering || actionBusyId === item.id}
+                                title={!canManageAction ? 'Access 권한 필요' : '더보기'}
                                 onClick={(e) => openActionMenu(e, item.id)}
                                 className={`inline-flex items-center justify-center w-7 h-7 rounded-lg transition-colors ${
-                                  canAct
+                                  canManageAction
                                     ? actionMenu?.id === item.id
                                       ? 'bg-slate-200 text-slate-800'
                                       : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
@@ -1477,11 +1491,11 @@ export default function DeptOrderPanel() {
                               <button
                                 type="button"
                                 data-action-kebab
-                                disabled={!canAct || ordering || actionBusyId === item.id}
-                                title={!canAct ? '처리 권한 필요' : '더보기'}
+                                disabled={!canManageAction || ordering || actionBusyId === item.id}
+                                title={!canManageAction ? 'Access 권한 필요' : '더보기'}
                                 onClick={(e) => openActionMenu(e, item.id)}
                                 className={`inline-flex items-center justify-center w-7 h-7 rounded-lg transition-colors ${
-                                  canAct
+                                  canManageAction
                                     ? actionMenu?.id === item.id
                                       ? 'bg-slate-200 text-slate-800'
                                       : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
@@ -1537,13 +1551,13 @@ export default function DeptOrderPanel() {
             PRODUCTION_STATUS.ACCEPTED ? (
               <button
                 type="button"
-                disabled={!canAct || ordering || actionBusyId === actionMenu.id}
+                disabled={!canManageAction || ordering || actionBusyId === actionMenu.id}
                 className="w-full px-3 py-2 text-left text-[11px] font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-50 whitespace-nowrap"
                 onClick={() => {
                   const row = requests.find((r) => r.id === actionMenu.id);
                   setActionMenu(null);
                   if (!row) return;
-                  void handleRevertAccept(row);
+                  openRevertOffer(row);
                 }}
               >
                 {productionLine === 'dept-master' || productionLine === 'sign'
@@ -1553,14 +1567,14 @@ export default function DeptOrderPanel() {
             ) : (
               <button
                 type="button"
-                disabled={!canAct || ordering || actionBusyId === actionMenu.id}
+                disabled={!canManageAction || ordering || actionBusyId === actionMenu.id}
                 className="w-full px-3 py-2 text-left text-[11px] font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-50"
                 onClick={() => {
                   const row = requests.find((r) => r.id === actionMenu.id);
                   setActionMenu(null);
                   if (!row) return;
                   if (useSimpleCancel) {
-                    void handleCancelConfirm(row);
+                    openCancelOffer(row);
                     return;
                   }
                   setRejectTarget(row);
@@ -1616,10 +1630,10 @@ export default function DeptOrderPanel() {
               </button>
               <button
                 type="button"
-                disabled={!canAct || savingReject}
+                disabled={!canManageAction || savingReject}
                 onClick={handleRejectSubmit}
                 className={`flex-1 py-2.5 text-xs font-black rounded-lg ${
-                  canAct
+                  canManageAction
                     ? 'bg-rose-600 text-white hover:bg-rose-700 disabled:opacity-50'
                     : DISABLED_ACTION_BTN
                 }`}
@@ -1727,7 +1741,8 @@ export default function DeptOrderPanel() {
                       단일발주서 배송지 확인 후 발주
                     </h3>
                     <p className="text-xs text-slate-500 mt-0.5 font-semibold leading-snug">
-                      [{row.postNumber}] 세부명세를 확인한 뒤 등록된 실배송지로 발주합니다.
+                      [{row.postNumber}] 세부명세·배송지를 확인한 뒤 「이대로 발주 진행」을
+                      눌러야 발주·다음 탭 이동이 됩니다. 취소 시 접수 전으로 되돌립니다.
                     </p>
                   </div>
 
@@ -1743,9 +1758,9 @@ export default function DeptOrderPanel() {
                             <tr className="text-[11px] font-black whitespace-nowrap h-9">
                               <th className="px-2 py-1.5 w-[5rem]">신청자</th>
                               <th className="px-2 py-1.5 w-[7.5rem]">1. 인증종류</th>
-                              <th className="px-2 py-1.5 w-[9.5rem]">2. 등급</th>
+                              <th className="px-2 py-1.5 w-[5.5rem]">2. 등급</th>
                               <th className="px-2 py-1.5 w-[8rem]">3. 품목</th>
-                              <th className="px-2 py-1.5 w-[8.5rem]">4. 프로젝트명</th>
+                              <th className="px-2 py-1.5 w-[12.5rem]">4. 프로젝트명</th>
                               <th className="px-2 py-1.5 w-[7rem]">5. 인증번호</th>
                               <th className="px-2 py-1.5 w-[10rem]">6. 유효기간</th>
                             </tr>
@@ -1788,17 +1803,19 @@ export default function DeptOrderPanel() {
                         📚 제본 인쇄 도서 제작 명세
                       </h4>
                       <div className="overflow-x-auto rounded-lg border border-slate-200">
-                        <table className="w-full min-w-[56rem] table-fixed border-collapse text-left">
+                        <table className="w-full min-w-[54rem] table-fixed border-collapse text-left">
                           <thead className="bg-slate-100 text-slate-700">
                             <tr className="text-[11px] font-black whitespace-nowrap h-9">
-                              <th className="px-2 py-1.5 w-[5rem]">신청자</th>
-                              <th className="px-2 py-1.5 w-[7rem]">1. 제본종류</th>
-                              <th className="px-2 py-1.5 w-[5.5rem]">2. 인증단계</th>
-                              <th className="px-2 py-1.5 w-[8.5rem]">3. 프로젝트명</th>
-                              <th className="px-2 py-1.5 w-[7rem]">4. 표지일자</th>
-                              <th className="px-2 py-1.5 w-[7.5rem]">5. 판형</th>
-                              <th className="px-2 py-1.5 w-[6.5rem]">6. 표지</th>
-                              <th className="px-2 py-1.5 w-[6.5rem]">7. 본문</th>
+                              <th className="px-1.5 py-1.5 w-[4rem]">신청자</th>
+                              <th className="px-1.5 py-1.5 w-[9.5rem]">1. 제본종류</th>
+                              <th className="px-1.5 py-1.5 w-[4.5rem]">2. 인증단계</th>
+                              <th className="px-1.5 py-1.5 w-[11rem]">3. 원고명/프로젝트명</th>
+                              <th className="px-1.5 py-1.5 w-[5.5rem]">4. 표지일자</th>
+                              <th className="px-1.5 py-1.5 w-[6.5rem]">5. 판형사이즈</th>
+                              <th className="px-1.5 py-1.5 w-[3rem]">6. 표지</th>
+                              <th className="px-1.5 py-1.5 w-[3rem]">7. 본문</th>
+                              <th className="px-1.5 py-1.5 w-[3.5rem]">8. 제본방식</th>
+                              <th className="px-1.5 py-1.5 w-[3.5rem]">9. 인쇄방식</th>
                             </tr>
                           </thead>
                           <tbody className="bg-white text-xs font-semibold text-slate-800">
@@ -1822,25 +1839,10 @@ export default function DeptOrderPanel() {
                               }
                               const sizeBrief =
                                 [sizeKind, sizeOnly].filter(Boolean).join(' · ') || '-';
-                              const pageBrief = (fromAtt: unknown, count: unknown) => {
-                                if (fromAtt === true || fromAtt === 'true') return '첨부파일';
-                                const n = String(count || '').trim();
-                                return n ? `${n}면` : '';
-                              };
                               const coverBrief =
-                                [
-                                  String(opts.coverColor || '').trim(),
-                                  pageBrief(opts.coverPageFromAttachment, opts.coverPageCount),
-                                ]
-                                  .filter(Boolean)
-                                  .join(' · ') || '-';
+                                String(opts.coverColor || '').trim() || '-';
                               const innerBrief =
-                                [
-                                  String(opts.innerColor || '').trim(),
-                                  pageBrief(opts.innerPageFromAttachment, opts.innerPageCount),
-                                ]
-                                  .filter(Boolean)
-                                  .join(' · ') || '-';
+                                String(opts.innerColor || '').trim() || '-';
                               const project = dash(opts.jebonBuildingName || opts.coverName);
                               return (
                                 <tr className="h-9">
@@ -1851,19 +1853,25 @@ export default function DeptOrderPanel() {
                                     {dash(row.userName)}
                                   </td>
                                   <td
-                                    className="px-2 py-1 whitespace-nowrap truncate"
+                                    className="px-1.5 py-1 leading-tight break-keep"
                                     title={dash(opts.certType)}
                                   >
                                     {dash(opts.certType)}
                                   </td>
                                   <td
-                                    className="px-2 py-1 whitespace-nowrap truncate"
-                                    title={dash(opts.certPhase)}
+                                    className="px-1.5 py-1 whitespace-nowrap truncate"
+                                    title={formatJebonCertPhaseForDisplay(
+                                      opts.certType,
+                                      opts.certPhase
+                                    )}
                                   >
-                                    {dash(opts.certPhase)}
+                                    {formatJebonCertPhaseForDisplay(
+                                      opts.certType,
+                                      opts.certPhase
+                                    )}
                                   </td>
                                   <td
-                                    className="px-2 py-1 whitespace-nowrap truncate"
+                                    className="px-1.5 py-1 leading-tight break-keep"
                                     title={project}
                                   >
                                     {project}
@@ -1891,6 +1899,18 @@ export default function DeptOrderPanel() {
                                     title={innerBrief}
                                   >
                                     {innerBrief}
+                                  </td>
+                                  <td
+                                    className="px-2 py-1 whitespace-nowrap truncate"
+                                    title={dash(opts.jebonBindMethod)}
+                                  >
+                                    {dash(opts.jebonBindMethod)}
+                                  </td>
+                                  <td
+                                    className="px-2 py-1 whitespace-nowrap truncate"
+                                    title={dash(opts.jebonPrintSide)}
+                                  >
+                                    {dash(opts.jebonPrintSide)}
                                   </td>
                                 </tr>
                               );
@@ -2099,6 +2119,51 @@ export default function DeptOrderPanel() {
             );
           }}
         />
+      )}
+
+      {manageActionOffer && (
+        <div className="fixed inset-0 z-[140] flex items-center justify-center p-4 bg-slate-900/45 backdrop-blur-[1px]">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="order-manage-action-offer-title"
+            className="w-full max-w-md rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
+          >
+            <div className="px-6 pt-6 pb-4 space-y-2">
+              <h3
+                id="order-manage-action-offer-title"
+                className="text-base font-black text-slate-900 leading-snug"
+              >
+                {manageActionOffer.kind === 'cancel'
+                  ? '신청을 취소하시겠습니까?'
+                  : '묶음발주 대기를 취소하시겠습니까?'}
+              </h3>
+              <p className="text-sm font-semibold text-slate-600 leading-relaxed">
+                {manageActionOffer.kind === 'cancel'
+                  ? '취소 후 신청대기판 목록에서 제거됩니다.'
+                  : '신청검토로 되돌립니다.'}
+              </p>
+            </div>
+            <div className="px-6 pb-6 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={manageActionBusy}
+                onClick={dismissManageActionOffer}
+                className="min-w-[4.5rem] px-4 py-2.5 rounded-xl text-xs font-black bg-slate-100 text-slate-700 hover:bg-slate-200 transition-colors disabled:opacity-50"
+              >
+                아니요
+              </button>
+              <button
+                type="button"
+                disabled={manageActionBusy}
+                onClick={() => void confirmManageActionOffer()}
+                className="min-w-[4.5rem] px-4 py-2.5 rounded-xl text-xs font-black bg-emerald-600 text-white hover:bg-emerald-700 transition-colors disabled:opacity-50"
+              >
+                {manageActionBusy ? '처리 중…' : '네'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </>
   );

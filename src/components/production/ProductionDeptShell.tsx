@@ -1,9 +1,9 @@
 'use client';
 
 import { isSystemLv1User } from '@/lib/permission-utils';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import {
   PRODUCTION_BIND_TABS,
   PRODUCTION_DEPT_MASTER_TABS,
@@ -24,8 +24,7 @@ const PAGE_HINT_BY_LEAF: Record<string, React.ReactNode> = {
   history: '연계 조직 신청을 공정상태·분류철로 조회합니다.',
   inspection:
     '진행 중인 외주 발주 묶음의 상태를 추적하고, 물품 수령 및 검수 작업을 처리하는 관리 대장입니다.',
-  settlement:
-    '수령 및 검수 완료 건에 대한 명세서 대조 작업을 진행합니다. (입력된 대조 상태는 중앙 관리자와 실시간으로 공유됩니다.)',
+  settlement: '경영기획센터에서 공유한 명세서와 발주내역을 대조합니다.',
   archive: '명세서 대조 및 중앙 관리자의 최종 마감이 완료된 과거 발주 이력을 보관합니다.',
 };
 
@@ -58,6 +57,7 @@ export default function ProductionDeptShell({
   pageHint,
 }: ProductionDeptShellProps) {
   const pathname = usePathname();
+  const router = useRouter();
   const basePath = productionLineBase(line);
   const menuPath = productionLinePath(line, 'order');
   const [currentUser, setCurrentUser] = useState<any>(null);
@@ -65,6 +65,9 @@ export default function ProductionDeptShell({
   const [interfaces, setInterfaces] = useState<InterfaceMenuRow[]>([]);
   const [menusReady, setMenusReady] = useState(false);
   const [userReady, setUserReady] = useState(false);
+  const tabScrollerRef = useRef<HTMLDivElement | null>(null);
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(false);
 
   const myDeptName = useMemo(() => {
     const name = String(
@@ -116,6 +119,25 @@ export default function ProductionDeptShell({
     [menusReady, interfaces, line, basePath]
   );
 
+  const activeTabIndex = useMemo(() => {
+    if (tabs.length === 0) return -1;
+    const exact = tabs.findIndex((t) => pathname === t.path || pathname.startsWith(`${t.path}/`));
+    if (exact >= 0) return exact;
+    return tabs.findIndex((t) => pathname.startsWith(t.path));
+  }, [tabs, pathname]);
+
+  const canGoPrevStep = activeTabIndex > 0;
+  const canGoNextStep = activeTabIndex >= 0 && activeTabIndex < tabs.length - 1;
+
+  const goAdjacentStep = useCallback(
+    (dir: -1 | 1) => {
+      const next = activeTabIndex + dir;
+      if (next < 0 || next >= tabs.length) return;
+      router.push(tabs[next].path);
+    },
+    [activeTabIndex, tabs, router]
+  );
+
   const bannerTitle = useMemo(() => {
     if (!menusReady) return '부서 신청 대장';
     const current =
@@ -134,6 +156,42 @@ export default function ProductionDeptShell({
   const resolvedHint =
     pageHint ?? PAGE_HINT_BY_LEAF[leafHintKey] ??
     '연계 조직(본인·하위) 임직원의 제작 신청을 검토하고 묶음 발주합니다. master에서는 부서 발주 건을 중앙 대조합니다.';
+
+  const updateTabScrollHints = useCallback(() => {
+    const el = tabScrollerRef.current;
+    if (!el) {
+      setCanScrollLeft(false);
+      setCanScrollRight(false);
+      return;
+    }
+    const max = el.scrollWidth - el.clientWidth;
+    setCanScrollLeft(el.scrollLeft > 2);
+    setCanScrollRight(max > 2 && el.scrollLeft < max - 2);
+  }, []);
+
+  useEffect(() => {
+    updateTabScrollHints();
+    const el = tabScrollerRef.current;
+    if (!el) return;
+    el.addEventListener('scroll', updateTabScrollHints, { passive: true });
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateTabScrollHints) : null;
+    ro?.observe(el);
+    window.addEventListener('resize', updateTabScrollHints);
+    return () => {
+      el.removeEventListener('scroll', updateTabScrollHints);
+      ro?.disconnect();
+      window.removeEventListener('resize', updateTabScrollHints);
+    };
+  }, [tabs, menusReady, updateTabScrollHints]);
+
+  useEffect(() => {
+    const el = tabScrollerRef.current;
+    if (!el) return;
+    const active = el.querySelector<HTMLElement>('[data-step-active="true"]');
+    active?.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior: 'smooth' });
+    const t = window.setTimeout(updateTabScrollHints, 120);
+    return () => window.clearTimeout(t);
+  }, [pathname, tabs, updateTabScrollHints]);
 
   return (
     <div className="w-full max-w-[1600px] mx-auto space-y-6 p-8 font-sans text-slate-900 pb-24 animate-fade-in">
@@ -181,28 +239,81 @@ export default function ProductionDeptShell({
         </div>
       </div>
 
-      <div className="flex items-center bg-white p-2 rounded-xl border border-slate-200 shadow-sm">
-        <div className="flex items-center gap-1.5 bg-slate-100/80 p-1 rounded-lg flex-wrap min-h-[40px]">
-          {!menusReady ? (
-            <div className="h-8 w-72 rounded-md bg-slate-200/80 animate-pulse" aria-hidden />
-          ) : (
-            tabs.map((tab) => {
-              const isActive = pathname.startsWith(tab.path);
-              return (
-                <Link
-                  key={tab.id}
-                  href={tab.path}
-                  className={`px-5 py-2 rounded-md text-xs font-black transition-all flex items-center gap-2 ${
-                    isActive
-                      ? `bg-white ${tab.activeColor || 'text-indigo-600'} shadow-sm border border-slate-200/80`
-                      : 'text-slate-500 hover:text-slate-800'
-                  }`}
-                >
-                  <span>{tab.label}</span>
-                </Link>
-              );
-            })
-          )}
+      <div className="bg-white p-2 rounded-xl border border-slate-200 shadow-sm space-y-1.5">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            aria-label="이전 단계로 이동"
+            disabled={!canGoPrevStep}
+            onClick={() => goAdjacentStep(-1)}
+            className={`shrink-0 w-8 h-8 rounded-lg border text-sm font-black transition-colors ${
+              canGoPrevStep
+                ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                : 'bg-slate-50 border-slate-100 text-slate-300 cursor-default'
+            }`}
+          >
+            ‹
+          </button>
+
+          <div className="relative min-w-0 flex-1">
+            {canScrollLeft ? (
+              <div
+                className="pointer-events-none absolute inset-y-0 left-0 w-8 z-10 rounded-l-lg bg-gradient-to-r from-slate-100 to-transparent"
+                aria-hidden
+              />
+            ) : null}
+            {canScrollRight ? (
+              <div
+                className="pointer-events-none absolute inset-y-0 right-0 w-8 z-10 rounded-r-lg bg-gradient-to-l from-slate-100 to-transparent"
+                aria-hidden
+              />
+            ) : null}
+            <div
+              ref={tabScrollerRef}
+              className="flex items-center gap-1.5 bg-slate-100/80 p-1 rounded-lg min-h-[40px] overflow-x-auto scrollbar-none flex-nowrap"
+              style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
+            >
+              {!menusReady ? (
+                <div className="h-8 w-72 rounded-md bg-slate-200/80 animate-pulse shrink-0" aria-hidden />
+              ) : (
+                tabs.map((tab, idx) => {
+                  const isActive = pathname.startsWith(tab.path);
+                  const showStepNo = idx < tabs.length - 1;
+                  return (
+                    <Link
+                      key={tab.id}
+                      href={tab.path}
+                      data-step-active={isActive ? 'true' : 'false'}
+                      className={`shrink-0 px-5 py-2 rounded-md text-xs font-black transition-all flex items-center gap-2 whitespace-nowrap ${
+                        isActive
+                          ? `bg-white ${tab.activeColor || 'text-indigo-600'} shadow-sm border border-slate-200/80`
+                          : 'text-slate-500 hover:text-slate-800'
+                      }`}
+                    >
+                      {showStepNo ? (
+                        <span className="opacity-50 tabular-nums">{idx + 1}</span>
+                      ) : null}
+                      <span>{tab.label}</span>
+                    </Link>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            aria-label="다음 단계로 이동"
+            disabled={!canGoNextStep}
+            onClick={() => goAdjacentStep(1)}
+            className={`shrink-0 w-8 h-8 rounded-lg border text-sm font-black transition-colors ${
+              canGoNextStep
+                ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                : 'bg-slate-50 border-slate-100 text-slate-300 cursor-default'
+            }`}
+          >
+            ›
+          </button>
         </div>
       </div>
 

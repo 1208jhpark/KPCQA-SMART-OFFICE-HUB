@@ -11,6 +11,7 @@ import {
 } from '@/lib/production-shipping';
 import {
   displaySignValidPeriod,
+  formatJebonCertPhaseForDisplay,
   formatPrintItemInfoSpec,
 } from '@/lib/production-sign-excel';
 import { formatKrPhoneInput } from '@/lib/format-kr-phone';
@@ -170,27 +171,18 @@ function jebonSpecCells(opts: Record<string, any>) {
     sizeOnly = '';
   }
   const sizeBrief = [sizeKind, sizeOnly].filter(Boolean).join(' · ') || '-';
-  const pageBrief = (fromAtt: unknown, count: unknown) => {
-    if (fromAtt === true || fromAtt === 'true') return '첨부파일';
-    const n = String(count || '').trim();
-    return n ? `${n}면` : '';
-  };
-  const coverBrief =
-    [cell(opts.coverColor) === '-' ? '' : String(opts.coverColor || '').trim(), pageBrief(opts.coverPageFromAttachment, opts.coverPageCount)]
-      .filter(Boolean)
-      .join(' · ') || '-';
-  const innerBrief =
-    [cell(opts.innerColor) === '-' ? '' : String(opts.innerColor || '').trim(), pageBrief(opts.innerPageFromAttachment, opts.innerPageCount)]
-      .filter(Boolean)
-      .join(' · ') || '-';
+  const coverBrief = cell(opts.coverColor);
+  const innerBrief = cell(opts.innerColor);
   return {
     certType: cell(opts.certType),
-    certPhase: cell(opts.certPhase),
+    certPhase: formatJebonCertPhaseForDisplay(opts.certType, opts.certPhase),
     project: cell(opts.jebonBuildingName || opts.coverName),
     coverDate: cell(opts.formattedCompDate),
     size: sizeBrief,
     cover: coverBrief,
     inner: innerBrief,
+    bindMethod: cell(opts.jebonBindMethod),
+    printSide: cell(opts.jebonPrintSide),
   };
 }
 
@@ -719,18 +711,20 @@ export default function ProductionBatchShippingModal({
                 📚 제본 인쇄 도서 제작 명세
               </h4>
               <div className="overflow-x-auto rounded-lg border border-slate-200">
-                <table className="w-full min-w-[64rem] table-fixed border-collapse text-left">
+                <table className="w-full min-w-[62rem] table-fixed border-collapse text-left">
                   <thead className="bg-slate-100 text-slate-700">
                     <tr className="text-[11px] font-black whitespace-nowrap h-9">
-                      <th className="px-2 py-1.5 w-[5rem]">신청자</th>
-                      <th className="px-2 py-1.5 w-[6.5rem]">1. 제본종류</th>
-                      <th className="px-2 py-1.5 w-[5rem]">2. 인증단계</th>
-                      <th className="px-2 py-1.5 w-[7.5rem]">3. 프로젝트명</th>
-                      <th className="px-2 py-1.5 w-[6.5rem]">4. 표지일자</th>
-                      <th className="px-2 py-1.5 w-[6.5rem]">5. 판형</th>
-                      <th className="px-2 py-1.5 w-[5.5rem]">6. 표지</th>
-                      <th className="px-2 py-1.5 w-[5.5rem]">7. 본문</th>
-                      <th className="px-2 py-1.5 w-[9rem]">8. 배송지</th>
+                      <th className="px-1.5 py-1.5 w-[4rem]">신청자</th>
+                      <th className="px-1.5 py-1.5 w-[9.5rem]">1. 제본종류</th>
+                      <th className="px-1.5 py-1.5 w-[4.5rem]">2. 인증단계</th>
+                      <th className="px-1.5 py-1.5 w-[11rem]">3. 원고명/프로젝트명</th>
+                      <th className="px-1.5 py-1.5 w-[5.5rem]">4. 표지일자</th>
+                      <th className="px-1.5 py-1.5 w-[6.5rem]">5. 판형사이즈</th>
+                      <th className="px-1.5 py-1.5 w-[3rem]">6. 표지</th>
+                      <th className="px-1.5 py-1.5 w-[3rem]">7. 본문</th>
+                      <th className="px-1.5 py-1.5 w-[3.5rem]">8. 제본방식</th>
+                      <th className="px-1.5 py-1.5 w-[3.5rem]">9. 인쇄방식</th>
+                      <th className="px-1.5 py-1.5 w-[5.5rem]">10. 배송지</th>
                     </tr>
                   </thead>
                   <tbody className="bg-white text-xs font-semibold text-slate-800">
@@ -743,28 +737,40 @@ export default function ProductionBatchShippingModal({
                           <td className="px-2 py-1 whitespace-nowrap truncate" title={applicant}>
                             {applicant}
                           </td>
-                          <td className="px-2 py-1 whitespace-nowrap truncate" title={cells.certType}>
+                          <td
+                            className="px-1.5 py-1 leading-tight break-keep"
+                            title={cells.certType}
+                          >
                             {cells.certType}
                           </td>
-                          <td className="px-2 py-1 whitespace-nowrap truncate" title={cells.certPhase}>
+                          <td className="px-1.5 py-1 whitespace-nowrap truncate" title={cells.certPhase}>
                             {cells.certPhase}
                           </td>
-                          <td className="px-2 py-1 whitespace-nowrap truncate" title={cells.project}>
+                          <td
+                            className="px-1.5 py-1 leading-tight break-keep"
+                            title={cells.project}
+                          >
                             {cells.project}
                           </td>
-                          <td className="px-2 py-1 whitespace-nowrap truncate" title={cells.coverDate}>
+                          <td className="px-1.5 py-1 whitespace-nowrap truncate" title={cells.coverDate}>
                             {cells.coverDate}
                           </td>
-                          <td className="px-2 py-1 whitespace-nowrap truncate" title={cells.size}>
+                          <td className="px-1.5 py-1 whitespace-nowrap truncate" title={cells.size}>
                             {cells.size}
                           </td>
-                          <td className="px-2 py-1 whitespace-nowrap truncate" title={cells.cover}>
+                          <td className="px-1.5 py-1 whitespace-nowrap truncate" title={cells.cover}>
                             {cells.cover}
                           </td>
-                          <td className="px-2 py-1 whitespace-nowrap truncate" title={cells.inner}>
+                          <td className="px-1.5 py-1 whitespace-nowrap truncate" title={cells.inner}>
                             {cells.inner}
                           </td>
-                          <td className="px-2 py-1">
+                          <td className="px-1.5 py-1 whitespace-nowrap truncate" title={cells.bindMethod}>
+                            {cells.bindMethod}
+                          </td>
+                          <td className="px-1.5 py-1 whitespace-nowrap truncate" title={cells.printSide}>
+                            {cells.printSide}
+                          </td>
+                          <td className="px-1.5 py-1">
                             <ShippingDestCell
                               item={{
                                 category: reviewSnapshot?.category,
@@ -934,19 +940,21 @@ export default function ProductionBatchShippingModal({
                 </span>
               </h4>
               <div className="overflow-auto max-h-[calc(2.25rem+5*2.75rem)] rounded-lg border border-slate-200">
-                <table className="w-full min-w-[70rem] table-fixed border-collapse text-left">
+                <table className="w-full min-w-[66rem] table-fixed border-collapse text-left">
                   <thead className="bg-slate-100 text-slate-700 sticky top-0 z-[1]">
                     <tr className="text-[11px] font-black whitespace-nowrap h-9">
-                      <th className="px-2 py-1.5 w-[2.5rem] text-center">No</th>
-                      <th className="px-2 py-1.5 w-[5rem]">신청자</th>
-                      <th className="px-2 py-1.5 w-[6.5rem]">1. 제본종류</th>
-                      <th className="px-2 py-1.5 w-[5rem]">2. 인증단계</th>
-                      <th className="px-2 py-1.5 w-[7.5rem]">3. 프로젝트명</th>
-                      <th className="px-2 py-1.5 w-[6.5rem]">4. 표지일자</th>
-                      <th className="px-2 py-1.5 w-[6.5rem]">5. 판형</th>
-                      <th className="px-2 py-1.5 w-[5.5rem]">6. 표지</th>
-                      <th className="px-2 py-1.5 w-[5.5rem]">7. 본문</th>
-                      <th className="px-2 py-1.5 w-[9rem]">8. 배송지</th>
+                      <th className="px-1.5 py-1.5 w-[2.25rem] text-center">No</th>
+                      <th className="px-1.5 py-1.5 w-[4rem]">신청자</th>
+                      <th className="px-1.5 py-1.5 w-[9.5rem]">1. 제본종류</th>
+                      <th className="px-1.5 py-1.5 w-[4.5rem]">2. 인증단계</th>
+                      <th className="px-1.5 py-1.5 w-[11rem]">3. 원고명/프로젝트명</th>
+                      <th className="px-1.5 py-1.5 w-[5.5rem]">4. 표지일자</th>
+                      <th className="px-1.5 py-1.5 w-[6.5rem]">5. 판형사이즈</th>
+                      <th className="px-1.5 py-1.5 w-[3rem]">6. 표지</th>
+                      <th className="px-1.5 py-1.5 w-[3rem]">7. 본문</th>
+                      <th className="px-1.5 py-1.5 w-[3.5rem]">8. 제본방식</th>
+                      <th className="px-1.5 py-1.5 w-[3.5rem]">9. 인쇄방식</th>
+                      <th className="px-1.5 py-1.5 w-[5.5rem]">10. 배송지</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 bg-white text-xs font-semibold text-slate-800">
@@ -965,28 +973,40 @@ export default function ProductionBatchShippingModal({
                           <td className="px-2 py-1 whitespace-nowrap truncate" title={applicant}>
                             {applicant}
                           </td>
-                          <td className="px-2 py-1 whitespace-nowrap truncate" title={cells.certType}>
+                          <td
+                            className="px-1.5 py-1 leading-tight break-keep"
+                            title={cells.certType}
+                          >
                             {cells.certType}
                           </td>
-                          <td className="px-2 py-1 whitespace-nowrap truncate" title={cells.certPhase}>
+                          <td className="px-1.5 py-1 whitespace-nowrap truncate" title={cells.certPhase}>
                             {cells.certPhase}
                           </td>
-                          <td className="px-2 py-1 whitespace-nowrap truncate" title={cells.project}>
+                          <td
+                            className="px-1.5 py-1 leading-tight break-keep"
+                            title={cells.project}
+                          >
                             {cells.project}
                           </td>
-                          <td className="px-2 py-1 whitespace-nowrap truncate" title={cells.coverDate}>
+                          <td className="px-1.5 py-1 whitespace-nowrap truncate" title={cells.coverDate}>
                             {cells.coverDate}
                           </td>
-                          <td className="px-2 py-1 whitespace-nowrap truncate" title={cells.size}>
+                          <td className="px-1.5 py-1 whitespace-nowrap truncate" title={cells.size}>
                             {cells.size}
                           </td>
-                          <td className="px-2 py-1 whitespace-nowrap truncate" title={cells.cover}>
+                          <td className="px-1.5 py-1 whitespace-nowrap truncate" title={cells.cover}>
                             {cells.cover}
                           </td>
-                          <td className="px-2 py-1 whitespace-nowrap truncate" title={cells.inner}>
+                          <td className="px-1.5 py-1 whitespace-nowrap truncate" title={cells.inner}>
                             {cells.inner}
                           </td>
-                          <td className="px-2 py-1">
+                          <td className="px-1.5 py-1 whitespace-nowrap truncate" title={cells.bindMethod}>
+                            {cells.bindMethod}
+                          </td>
+                          <td className="px-1.5 py-1 whitespace-nowrap truncate" title={cells.printSide}>
+                            {cells.printSide}
+                          </td>
+                          <td className="px-1.5 py-1">
                             <ShippingDestCell
                               item={row}
                               expanded={expandedShipKeys.has(shipKey)}
