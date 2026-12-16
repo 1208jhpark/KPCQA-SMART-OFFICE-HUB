@@ -24,15 +24,15 @@ type PurposeRow = {
 
 const HEX_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 
-/** 현장실사/외부심사는 공휴일(#e57373)과 겹치지 않도록 보라 계열 */
+/** 부서 공용 용도 기본 3종 — 공휴일(#e57373)과 겹치지 않는 색 */
 const DEFAULT_PURPOSES: Array<{ label: string; color: string }> = [
-  { label: '현장실사/외부심사', color: '#b39ddb' },
-  { label: '심의', color: '#7baaf7' },
-  { label: '외부미팅', color: '#81c995' },
+  { label: '심의', color: '#b39ddb' },
+  { label: '심사', color: '#81c995' },
+  { label: '내부회의', color: '#7baaf7' },
 ];
 
-const LEGACY_INTERNAL_MEETING_LABEL = '내부회의';
-const DEFAULT_REVIEW_LABEL = '심의';
+const LEGACY_MEETING_LABEL = '회의';
+const DEFAULT_INTERNAL_MEETING_LABEL = '내부회의';
 const LEGACY_TRIP_LABEL = '출장';
 const DEFAULT_FIELD_LABEL = '현장실사/외부심사';
 
@@ -236,11 +236,12 @@ async function seedDefaultsIfEmpty(
     const txClient = tx as TxClient;
     await migrateLegacyTripColor(txClient, unitId);
     await migratePurposeLabel(txClient, unitId, LEGACY_TRIP_LABEL, DEFAULT_FIELD_LABEL);
+    /** 구 라벨 「회의」→「내부회의」 */
     await migratePurposeLabel(
       txClient,
       unitId,
-      LEGACY_INTERNAL_MEETING_LABEL,
-      DEFAULT_REVIEW_LABEL
+      LEGACY_MEETING_LABEL,
+      DEFAULT_INTERNAL_MEETING_LABEL
     );
 
     const existing = await tx.$queryRawUnsafe<PurposeRow[]>(

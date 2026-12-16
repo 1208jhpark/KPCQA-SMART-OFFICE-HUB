@@ -232,8 +232,14 @@ export async function POST(req: Request) {
     const batch_price = cleanNum(body.batch_price);
     const unit_price = Math.floor(batch_price / (current_stock || 1));
 
+    const sUnit = String(body.s_unit || '').trim() || 'EA';
+    const sUnit2 = String(body.s_unit_2 || '').trim();
+    const ratioRaw = Math.floor(Number(body.s_unit_2_ratio) || 0);
     const description = JSON.stringify({
-      s_unit: body.s_unit,
+      s_unit: sUnit,
+      ...(sUnit2 && sUnit2 !== sUnit && ratioRaw >= 1
+        ? { s_unit_2: sUnit2, s_unit_2_ratio: ratioRaw }
+        : {}),
       note: body.note || '',
       publish_note: String(body.publish_note ?? '').trim(),
     });
@@ -366,9 +372,21 @@ export async function PATCH(req: Request) {
     const owner_dept = serializeSupplyOwnerDepts(ownerDepts);
     const owner_unit_ids = resolveOwnerUnitIds(body, ownerDepts, auth.unitsList);
 
+    const sUnit = String(body.s_unit || prevExt.s_unit || '').trim() || 'EA';
+    const sUnit2 =
+      body.s_unit_2 !== undefined
+        ? String(body.s_unit_2 || '').trim()
+        : String(prevExt.s_unit_2 || '').trim();
+    const ratioRaw =
+      body.s_unit_2_ratio !== undefined
+        ? Math.floor(Number(body.s_unit_2_ratio) || 0)
+        : Math.floor(Number(prevExt.s_unit_2_ratio) || 0);
+    const hasUnit2 = Boolean(sUnit2 && sUnit2 !== sUnit && ratioRaw >= 1);
     const description = JSON.stringify({
       ...prevExt,
-      s_unit: body.s_unit || prevExt.s_unit,
+      s_unit: sUnit,
+      s_unit_2: hasUnit2 ? sUnit2 : undefined,
+      s_unit_2_ratio: hasUnit2 ? ratioRaw : undefined,
       note: body.note !== undefined ? body.note : prevExt.note,
       publish_note:
         body.publish_note !== undefined

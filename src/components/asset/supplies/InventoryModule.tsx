@@ -6,6 +6,11 @@ import LoadingState from '@/components/common/LoadingState';
 import LocalQrImage from '@/components/common/LocalQrImage';
 import { resolveInterfaceEditState } from '@/lib/permission-utils';
 import { getSuppliesOnsiteUrl } from '@/utils/equipmentQr';
+import {
+  getSupplyIssueUnits,
+  listSupplyIssueUnitOptions,
+  toBaseIssueQty,
+} from '@/utils/supplyIssueUnits';
 
 const MENU_PATH = '/asset/supplies/inventory';
      
@@ -18,7 +23,11 @@ export default function InventoryModule() {
   const [searchQuery, setSearchQuery] = useState('');
   
   const [selectedItem, setSelectedItem] = useState<any>(null);
-  const [reqForm, setReqForm] = useState<{ qty: number | ''; note: string }>({ qty: 1, note: '' });
+  const [reqForm, setReqForm] = useState<{ qty: number | ''; note: string; issue_unit: string }>({
+    qty: 1,
+    note: '',
+    issue_unit: '',
+  });
   const [submitting, setSubmitting] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
   const [onsiteUrl, setOnsiteUrl] = useState('');
@@ -127,8 +136,9 @@ export default function InventoryModule() {
     if (!canApply) {
       return alert('신청 권한이 없습니다.\nadmin/interface에서 해당 메뉴 Edit 권한을 확인하세요.');
     }
+    const units = getSupplyIssueUnits(item.description);
     setSelectedItem(item);
-    setReqForm({ qty: 1, note: '' });
+    setReqForm({ qty: 1, note: '', issue_unit: units.s_unit });
   };
      
   const handleRequestSubmit = async () => {
@@ -138,7 +148,14 @@ export default function InventoryModule() {
 
     const qty = typeof reqForm.qty === 'number' ? reqForm.qty : NaN;
     if (!Number.isInteger(qty) || qty <= 0) return alert('신청 수량은 1 이상의 정수만 가능합니다.');
-    if (qty > Number(selectedItem.current_stock)) return alert('현재고보다 많이 신청할 수 없습니다.');
+    const issueUnit =
+      String(reqForm.issue_unit || '').trim() || getSupplyIssueUnits(selectedItem.description).s_unit;
+    const converted = toBaseIssueQty(selectedItem.description, issueUnit, qty);
+    if (converted.error) return alert(converted.error);
+    const baseQty = converted.baseQty;
+    if (baseQty > Number(selectedItem.current_stock)) {
+      return alert('현재고보다 많이 신청할 수 없습니다.');
+    }
     
     setSubmitting(true);
 
@@ -146,12 +163,12 @@ export default function InventoryModule() {
 
     setItems(prevItems => prevItems.map(item =>
       item.id === itemId
-        ? { ...item, current_stock: Math.max(0, Number(item.current_stock) - qty) }
+        ? { ...item, current_stock: Math.max(0, Number(item.current_stock) - baseQty) }
         : item
     ));
     setSelectedItem((prev: any) =>
       prev?.id === itemId
-        ? { ...prev, current_stock: Math.max(0, Number(prev.current_stock) - qty) }
+        ? { ...prev, current_stock: Math.max(0, Number(prev.current_stock) - baseQty) }
         : prev
     );
 
@@ -165,20 +182,26 @@ export default function InventoryModule() {
       setSelectedItem((prev: any) =>
         prev?.id === itemId ? { ...prev, current_stock: fresh.current_stock } : prev
       );
-      if (Number(fresh.current_stock) <= 0) {
-        setReqForm((f) => ({ ...f, qty: 1 }));
-      } else {
-        setReqForm((f) => ({
-          ...f,
-          qty: Math.min(Number(f.qty) || 1, Number(fresh.current_stock)),
-        }));
+      {
+        const units = getSupplyIssueUnits(fresh.description);
+        const stockNow = Number(fresh.current_stock) || 0;
+        setReqForm((f) => {
+          const unit = String(f.issue_unit || '').trim() || units.s_unit;
+          const max =
+            unit === units.s_unit_2 && units.s_unit_2_ratio >= 1
+              ? Math.floor(stockNow / units.s_unit_2_ratio)
+              : Math.max(0, stockNow);
+          if (max < 1) return { ...f, qty: 1 };
+          return { ...f, qty: Math.min(Number(f.qty) || 1, max) };
+        });
       }
     };
 
     try {
       const payload = {
         item_id: itemId,
-        qty: qty,
+        qty,
+        issue_unit: issueUnit,
         note: reqForm.note,
       };
 
@@ -286,11 +309,11 @@ export default function InventoryModule() {
           ) : (
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-8 gap-4">
               {filteredItems.map(item => {
-                let rUnit = '';
+                const issueUnits = getSupplyIssueUnits(item.description);
+                const rUnit = issueUnits.s_unit;
                 let publishNote = '';
                 try {
                   const ext = item.description ? JSON.parse(item.description) : {};
-                  rUnit = ext.s_unit || ext.r_unit || '';
                   publishNote = String(ext.publish_note || '').trim();
                 } catch (e) {}
      
@@ -354,11 +377,19 @@ export default function InventoryModule() {
       </div>
      
       {selectedItem && canApply && (() => {
-        let sUnit = '';
-        try {
-          const ext = selectedItem.description ? JSON.parse(selectedItem.description) : {};
-          sUnit = ext.s_unit || ext.r_unit || '';
-        } catch (e) {}
+        const issueUnits = getSupplyIssueUnits(selectedItem.description);
+        const unitOpts = listSupplyIssueUnitOptions(selectedItem.description);
+        const selectedUnit = reqForm.issue_unit || issueUnits.s_unit;
+        const stock = Number(selectedItem.current_stock) || 0;
+        // 보조단위: 환산비보다 재고가 적으면 0 (1로 올리면 서버에서만 거절됨)
+        const maxByUnit =
+          selectedUnit === issueUnits.s_unit_2 && issueUnits.s_unit_2_ratio >= 1
+            ? Math.floor(stock / issueUnits.s_unit_2_ratio)
+            : Math.max(0, stock);
+        const previewBase =
+          typeof reqForm.qty === 'number'
+            ? toBaseIssueQty(selectedItem.description, selectedUnit, reqForm.qty).baseQty
+            : 0;
      
         return (
           <div className="fixed inset-0 z-[500] bg-slate-900/60 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-300">
@@ -397,8 +428,40 @@ export default function InventoryModule() {
                   </div>
                   <div className="grid grid-cols-[90px_1fr] gap-2 py-2 border-b border-slate-100 items-center">
                     <span className="text-[12px] font-normal text-[#666666]">현재고</span>
-                    <span className="text-[13px] font-mono font-medium text-[#222222]">{Number(selectedItem.current_stock).toLocaleString()} {sUnit && <span className="text-[11px] font-sans font-normal text-[#666666] ml-1">{sUnit}</span>}</span>
+                    <span className="text-[13px] font-mono font-medium text-[#222222]">{stock.toLocaleString()} <span className="text-[11px] font-sans font-normal text-[#666666] ml-1">{issueUnits.s_unit}</span></span>
                   </div>
+                  {unitOpts.length > 1 ? (
+                    <div className="grid grid-cols-[90px_1fr] items-center gap-2 py-2 border-b border-slate-100">
+                      <span className="text-[12px] font-normal text-[#666666]">지급단위</span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {unitOpts.map((u) => {
+                          const on = selectedUnit === u;
+                          return (
+                            <button
+                              key={u}
+                              type="button"
+                              onClick={() =>
+                                setReqForm({ ...reqForm, issue_unit: u, qty: 1 })
+                              }
+                              className={`inline-flex items-baseline gap-0.5 px-2.5 py-1.5 rounded-lg border text-[12px] font-medium transition-colors ${
+                                on
+                                  ? 'border-indigo-400 bg-indigo-50 text-indigo-800'
+                                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300'
+                              }`}
+                            >
+                              <span>{u}</span>
+                              {u === issueUnits.s_unit_2 ? (
+                                <span className="font-normal text-slate-400">
+                                  ({issueUnits.s_unit_2_ratio}
+                                  {issueUnits.s_unit})
+                                </span>
+                              ) : null}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : null}
                   <div className="grid grid-cols-[90px_1fr] items-center gap-2 py-3 border-b border-slate-100">
                     <span className="text-[12px] font-normal text-[#666666]">신청 수량</span>
                     <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 focus-within:border-indigo-400 transition-colors">
@@ -408,7 +471,7 @@ export default function InventoryModule() {
                         pattern="[0-9]*"
                         step={1}
                         min={1}
-                        max={Number(selectedItem.current_stock) || 1}
+                        max={maxByUnit}
                         value={reqForm.qty}
                         onChange={(e) => {
                           const raw = e.target.value;
@@ -422,12 +485,14 @@ export default function InventoryModule() {
                             return;
                           }
                           const n = parseInt(digits, 10);
-                          const maxStock = Math.max(1, Number(selectedItem.current_stock) || 1);
-                          setReqForm({ ...reqForm, qty: Math.min(Math.max(1, n), maxStock) });
+                          const capped = maxByUnit < 1 ? 1 : Math.min(Math.max(1, n), maxByUnit);
+                          setReqForm({ ...reqForm, qty: capped });
                         }}
                         onBlur={() => {
                           if (reqForm.qty === '' || !Number.isInteger(reqForm.qty) || reqForm.qty < 1) {
                             setReqForm({ ...reqForm, qty: 1 });
+                          } else if (maxByUnit >= 1 && reqForm.qty > maxByUnit) {
+                            setReqForm({ ...reqForm, qty: maxByUnit });
                           }
                         }}
                         onKeyDown={(e) => {
@@ -435,9 +500,15 @@ export default function InventoryModule() {
                         }}
                         className="w-full bg-transparent text-sm font-medium text-indigo-600 outline-none"
                       />
-                      {sUnit && <span className="text-[11px] font-normal text-[#666666]">{sUnit}</span>}
+                      <span className="text-[11px] font-normal text-[#666666] shrink-0">{selectedUnit}</span>
                     </div>
                   </div>
+                  {selectedUnit !== issueUnits.s_unit && previewBase > 0 ? (
+                    <p className="text-[11px] text-indigo-600 font-medium pt-1">
+                      재고 차감 예정 {previewBase.toLocaleString()}
+                      {issueUnits.s_unit}
+                    </p>
+                  ) : null}
                   <div className="flex flex-col gap-2 pt-3">
                     <span className="text-[12px] font-normal text-[#666666]">비고 및 전달사항</span>
                     <textarea value={reqForm.note} onChange={(e) => setReqForm({...reqForm, note: e.target.value})} placeholder="특이 요청사항이 있을 경우 적어주세요." className="w-full p-4 border border-slate-200 rounded-2xl text-[13px] font-normal text-[#222222] placeholder:font-light placeholder:text-slate-400 outline-none focus:border-indigo-500 bg-slate-50/50 h-24 resize-none transition-colors shadow-inner" />
@@ -445,7 +516,14 @@ export default function InventoryModule() {
                 </div>
                 <div className="flex gap-3 pt-2">
                   <button type="button" disabled={submitting} onClick={() => setSelectedItem(null)} className="flex-1 py-4 bg-slate-100 rounded-2xl text-[13px] font-medium text-slate-500 hover:bg-slate-200 transition-colors disabled:opacity-50">취소</button>
-                  <button type="button" disabled={submitting} onClick={handleRequestSubmit} className="flex-1 py-4 bg-blue-600 text-white rounded-2xl text-[13px] font-medium hover:bg-blue-700 shadow-lg shadow-blue-200 transition-all active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed">{submitting ? '신청 중…' : '신청 완료'}</button>
+                  <button
+                    type="button"
+                    disabled={submitting || maxByUnit < 1 || previewBase > stock}
+                    onClick={handleRequestSubmit}
+                    className="flex-1 py-4 bg-blue-600 text-white rounded-2xl text-[13px] font-medium hover:bg-blue-700 shadow-lg shadow-blue-200 transition-all active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    {submitting ? '신청 중…' : maxByUnit < 1 ? '재고 부족' : '신청 완료'}
+                  </button>
                 </div>
               </div>
             </div>

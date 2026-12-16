@@ -1,6 +1,11 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import {
+  getSupplyIssueUnits,
+  listSupplyIssueUnitOptions,
+  toBaseIssueQty,
+} from '@/utils/supplyIssueUnits';
 
 type UnitOpt = { id: string; name: string };
 type MemberOpt = { id: string; name: string; emailLocal?: string; unitName: string };
@@ -13,14 +18,9 @@ type CatalogItem = {
 };
 type Step = 'landing' | 'dept' | 'name' | 'items' | 'form' | 'done';
 
-/** inventory와 동일 — description JSON의 지급단위 */
+/** inventory와 동일 — description JSON의 기본 지급단위 */
 function supplyItemUnit(item: { description?: string | null } | null | undefined) {
-  try {
-    const ext = item?.description ? JSON.parse(item.description) : {};
-    return String(ext.s_unit || ext.r_unit || '').trim();
-  } catch {
-    return '';
-  }
+  return getSupplyIssueUnits(item?.description).s_unit;
 }
 
 export default function SuppliesOnsiteModule() {
@@ -33,6 +33,7 @@ export default function SuppliesOnsiteModule() {
   const [member, setMember] = useState<MemberOpt | null>(null);
   const [selectedItem, setSelectedItem] = useState<CatalogItem | null>(null);
   const [qty, setQty] = useState('1');
+  const [issueUnit, setIssueUnit] = useState('');
   const [note, setNote] = useState('');
   const [q, setQ] = useState('');
   const [loading, setLoading] = useState(false);
@@ -151,8 +152,10 @@ export default function SuppliesOnsiteModule() {
       setError('품절 상태입니다.');
       return;
     }
+    const units = getSupplyIssueUnits(item.description);
     setSelectedItem(item);
     setQty('1');
+    setIssueUnit(units.s_unit);
     setNote('');
     setError('');
     setStep('form');
@@ -162,8 +165,14 @@ export default function SuppliesOnsiteModule() {
     if (!member || !selectedItem) return;
     const n = Math.round(Number(qty));
     if (!Number.isInteger(n) || n <= 0) return setError('신청 수량은 1 이상의 정수여야 합니다.');
-    if (n > Number(selectedItem.current_stock)) {
-      return setError(`재고가 부족합니다. (현재고 ${selectedItem.current_stock})`);
+    const units = getSupplyIssueUnits(selectedItem.description);
+    const unit = issueUnit || units.s_unit;
+    const converted = toBaseIssueQty(selectedItem.description, unit, n);
+    if (converted.error) return setError(converted.error);
+    if (converted.baseQty > Number(selectedItem.current_stock)) {
+      return setError(
+        `재고가 부족합니다. (현재고 ${selectedItem.current_stock}${units.s_unit})`
+      );
     }
     setSubmitting(true);
     setError('');
@@ -176,6 +185,7 @@ export default function SuppliesOnsiteModule() {
           userId: member.id,
           item_id: selectedItem.id,
           qty: n,
+          issue_unit: unit,
           note: note.trim(),
         }),
       });
@@ -396,7 +406,14 @@ export default function SuppliesOnsiteModule() {
 
         {step === 'form' && member && selectedItem ? (
           (() => {
-            const sUnit = supplyItemUnit(selectedItem);
+            const units = getSupplyIssueUnits(selectedItem.description);
+            const unitOpts = listSupplyIssueUnitOptions(selectedItem.description);
+            const selected = issueUnit || units.s_unit;
+            const stock = Number(selectedItem.current_stock) || 0;
+            const maxByUnit =
+              selected === units.s_unit_2 && units.s_unit_2_ratio >= 1
+                ? Math.floor(stock / units.s_unit_2_ratio)
+                : Math.max(0, stock);
             return (
           <div className="mt-2 space-y-3">
             <div className="flex items-start justify-between gap-2">
@@ -418,26 +435,70 @@ export default function SuppliesOnsiteModule() {
               </div>
               <div className="font-medium text-white">{selectedItem.name}</div>
               <div className="text-blue-100">
-                현재고 {Number(selectedItem.current_stock).toLocaleString()}
-                {sUnit ? <span className="ml-1 text-blue-200">{sUnit}</span> : null}
+                현재고 {stock.toLocaleString()}
+                <span className="ml-1 text-blue-200">{units.s_unit}</span>
               </div>
             </div>
+            {unitOpts.length > 1 ? (
+              <div className="space-y-1.5">
+                <span className="text-[11px] font-medium text-slate-600">지급단위 *</span>
+                <div className="flex flex-wrap gap-1.5">
+                  {unitOpts.map((u) => {
+                    const on = selected === u;
+                    return (
+                      <button
+                        key={u}
+                        type="button"
+                        onClick={() => {
+                          setIssueUnit(u);
+                          setQty('1');
+                        }}
+                        className={`inline-flex items-baseline gap-0.5 px-2.5 py-2 rounded-xl border text-[13px] font-medium transition-colors ${
+                          on
+                            ? 'border-indigo-400 bg-indigo-50 text-indigo-800'
+                            : 'border-slate-200 bg-white text-slate-700'
+                        }`}
+                      >
+                        <span>{u}</span>
+                        {u === units.s_unit_2 ? (
+                          <span className="font-normal text-slate-400">
+                            ({units.s_unit_2_ratio}
+                            {units.s_unit})
+                          </span>
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
             <label className="block space-y-1.5">
               <span className="text-[11px] font-medium text-slate-600">
-                신청 수량 *{sUnit ? ` (${sUnit})` : ''}
+                신청 수량 * ({selected})
               </span>
               <div className="flex items-center gap-2 bg-white border border-slate-200 rounded-xl px-3 focus-within:border-indigo-500 transition-colors">
                 <input
                   type="number"
                   min={1}
-                  max={Math.max(1, Number(selectedItem.current_stock) || 1)}
+                  max={Math.max(1, maxByUnit)}
                   value={qty}
-                  onChange={(e) => setQty(e.target.value)}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    if (raw === '') {
+                      setQty('');
+                      return;
+                    }
+                    const n = Math.floor(Number(raw));
+                    if (!Number.isFinite(n)) return;
+                    if (maxByUnit < 1) {
+                      setQty('1');
+                      return;
+                    }
+                    setQty(String(Math.min(Math.max(1, n), maxByUnit)));
+                  }}
                   className="flex-1 h-11 bg-transparent text-sm font-medium text-indigo-600 outline-none"
                 />
-                {sUnit ? (
-                  <span className="shrink-0 text-[12px] font-medium text-slate-500">{sUnit}</span>
-                ) : null}
+                <span className="shrink-0 text-[12px] font-medium text-slate-500">{selected}</span>
               </div>
             </label>
             <label className="block space-y-1.5">
@@ -451,11 +512,11 @@ export default function SuppliesOnsiteModule() {
             </label>
             <button
               type="button"
-              disabled={submitting}
+              disabled={submitting || maxByUnit < 1}
               onClick={() => void submit()}
               className="w-full rounded-2xl bg-blue-600 text-white font-medium text-sm py-3.5 active:scale-[0.99] transition shadow-lg shadow-blue-200 hover:bg-blue-700 disabled:opacity-50"
             >
-              {submitting ? '접수 중…' : '지급요청 접수'}
+              {submitting ? '접수 중…' : maxByUnit < 1 ? '재고 부족' : '지급요청 접수'}
             </button>
           </div>
             );

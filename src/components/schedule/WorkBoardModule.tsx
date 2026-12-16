@@ -353,18 +353,6 @@ function buildDayPrintHtml(opts: {
 </body></html>`;
 }
 
-function formatWorkLinesPlain(item: WorkItem): string {
-  const lines = Array.isArray(item.lines) ? item.lines : [];
-  if (!lines.length) return '';
-  return lines
-    .map((l) => {
-      const st = STATUS_LABEL[normalizeStatus(l.status) || 'TODO'];
-      const who = String(l.assignee_name || '').trim();
-      return `${String(l.area || '').trim()}${who ? ` · ${who}` : ''} · ${st}`;
-    })
-    .join('\n');
-}
-
 /** 선택일 워크보드 엑셀 */
 async function downloadDayWorkBoardExcel(opts: {
   dateStr: string;
@@ -385,16 +373,16 @@ async function downloadDayWorkBoardExcel(opts: {
   const workbook = new ExcelJS.Workbook();
   const sheet = workbook.addWorksheet('일보드');
 
-  sheet.mergeCells(1, 1, 1, 5);
+  sheet.mergeCells(1, 1, 1, 8);
   const titleCell = sheet.getCell(1, 1);
   titleCell.value = `${formatDotDate(dateStr)} 공유 프로젝트 업무 보드${
     unitName ? ` / ${unitName}` : ''
-  } · ${items.length}건`;
+  } · 프로젝트 ${items.length}건`;
   titleCell.font = { name: '맑은 고딕', size: 12, bold: true, color: { argb: 'FF0F172A' } };
   titleCell.alignment = { vertical: 'middle', horizontal: 'left' };
   sheet.getRow(1).height = 24;
 
-  const headers = ['구분', '프로젝트', '마감', '메모', '세부분야 · 담당 · 상태'];
+  const headers = ['No', '구분', '프로젝트', '마감', '메모', '세부분야', '담당', '상태'];
   sheet.addRow(headers);
   const thin = { style: 'thin' as const, color: { argb: 'FFBFBFBF' } };
   const border = { top: thin, left: thin, bottom: thin, right: thin };
@@ -407,45 +395,88 @@ async function downloadDayWorkBoardExcel(opts: {
     cell.border = border;
   });
 
-  const pushDataRow = (vals: string[]) => {
-    const row = sheet.addRow(vals);
+  const styleRow = (row: { eachCell: (cb: (cell: { font: unknown; border: unknown; alignment: unknown }, col: number) => void) => void }) => {
     row.eachCell((cell, col) => {
       cell.font = { name: '맑은 고딕', size: 9, color: { argb: 'FF222222' } };
       cell.border = border;
       cell.alignment = {
         vertical: 'middle',
-        horizontal: col === 1 || col === 3 ? 'center' : 'left',
+        horizontal: col === 1 || col === 2 || col === 4 || col === 8 ? 'center' : 'left',
         wrapText: true,
       };
     });
-    const lines = Math.max(
-      1,
-      ...vals.map((v) => String(v || '').split(/\n/).length)
-    );
-    row.height = Math.max(18, lines * 14);
   };
 
   if (items.length === 0) {
-    pushDataRow(['', '등록된 프로젝트가 없습니다', '', '', '']);
+    const row = sheet.addRow(['', '', '등록된 프로젝트가 없습니다', '', '', '', '', '']);
+    styleRow(row);
+    row.height = 18;
   } else {
+    let projectNo = 0;
+    const mergeRanges: Array<{ start: number; end: number }> = [];
+
     for (const col of COLUMNS) {
       for (const item of byCol[col.key]) {
-        pushDataRow([
-          col.label,
-          `${isUrgent(item) ? '[긴급] ' : ''}${item.title || ''}`,
-          String(item.due_date || '').trim(),
-          String(item.note || '').trim(),
-          formatWorkLinesPlain(item),
-        ]);
+        projectNo += 1;
+        const title = `${isUrgent(item) ? '[긴급] ' : ''}${item.title || ''}`;
+        const due = String(item.due_date || '').trim();
+        const note = String(item.note || '').trim();
+        const lines = Array.isArray(item.lines) ? item.lines : [];
+        const detailRows =
+          lines.length > 0
+            ? lines
+            : [{ area: '', assignee_name: '', status: '' as const }];
+
+        const startRow = sheet.rowCount + 1;
+        detailRows.forEach((line, idx) => {
+          const isFirst = idx === 0;
+          const statusLabel =
+            'status' in line && line.status
+              ? STATUS_LABEL[normalizeStatus(line.status) || 'TODO']
+              : '';
+          const row = sheet.addRow([
+            isFirst ? String(projectNo) : '',
+            isFirst ? col.label : '',
+            isFirst ? title : '',
+            isFirst ? due : '',
+            isFirst ? note : '',
+            String(line.area || '').trim(),
+            String(line.assignee_name || '').trim(),
+            statusLabel,
+          ]);
+          styleRow(row);
+          row.height = 18;
+        });
+        const endRow = sheet.rowCount;
+        if (endRow > startRow) {
+          mergeRanges.push({ start: startRow, end: endRow });
+        }
+      }
+    }
+
+    // 같은 프로젝트의 No·구분·프로젝트·마감·메모 셀 병합
+    for (const { start, end } of mergeRanges) {
+      for (let c = 1; c <= 5; c++) {
+        sheet.mergeCells(start, c, end, c);
+        const cell = sheet.getCell(start, c);
+        cell.alignment = {
+          vertical: 'middle',
+          horizontal: c === 1 || c === 2 || c === 4 ? 'center' : 'left',
+          wrapText: true,
+        };
+        cell.border = border;
       }
     }
   }
 
-  sheet.getColumn(1).width = 10;
-  sheet.getColumn(2).width = 28;
-  sheet.getColumn(3).width = 12;
-  sheet.getColumn(4).width = 18;
-  sheet.getColumn(5).width = 36;
+  sheet.getColumn(1).width = 6;
+  sheet.getColumn(2).width = 10;
+  sheet.getColumn(3).width = 28;
+  sheet.getColumn(4).width = 12;
+  sheet.getColumn(5).width = 18;
+  sheet.getColumn(6).width = 16;
+  sheet.getColumn(7).width = 12;
+  sheet.getColumn(8).width = 10;
 
   const buffer = await workbook.xlsx.writeBuffer();
   const safe = formatDotDate(dateStr).replace(/[\\/:*?"<>|]/g, '-');
@@ -495,14 +526,14 @@ async function downloadMonthWorkBoardExcel(opts: {
     total += (byDate.get(ymd(year, month, d)) || []).length;
   }
 
-  sheet.mergeCells(1, 1, 1, 3);
+  sheet.mergeCells(1, 1, 1, 4);
   const titleCell = sheet.getCell(1, 1);
   titleCell.value = `${title} 공유 프로젝트${unitName ? ` / ${unitName}` : ''} · ${total}건`;
   titleCell.font = { name: '맑은 고딕', size: 12, bold: true, color: { argb: 'FF0F172A' } };
   titleCell.alignment = { vertical: 'middle', horizontal: 'left' };
   sheet.getRow(1).height = 24;
 
-  const headers = ['일자', '프로젝트', '비고'];
+  const headers = ['일자', '프로젝트', '비고', '건수'];
   sheet.addRow(headers);
   const thin = { style: 'thin' as const, color: { argb: 'FFBFBFBF' } };
   const border = { top: thin, left: thin, bottom: thin, right: thin };
@@ -522,7 +553,7 @@ async function downloadMonthWorkBoardExcel(opts: {
       cell.border = border;
       cell.alignment = {
         vertical: 'middle',
-        horizontal: col === 1 ? 'center' : 'left',
+        horizontal: col === 1 || col === 4 ? 'center' : 'left',
         wrapText: true,
       };
     });
@@ -539,21 +570,23 @@ async function downloadMonthWorkBoardExcel(opts: {
     const dayLabel = `${d}(${dow})`;
     const holiday = holidays.get(dateStr);
     const dayList = byDate.get(dateStr) || [];
+    const count = String(dayList.length);
 
     if (dayList.length === 0) {
-      pushDataRow([dayLabel, '', holiday ? `공휴일 · ${holiday}` : '']);
+      pushDataRow([dayLabel, '', holiday ? `공휴일 · ${holiday}` : '', count]);
       continue;
     }
 
     const titles = dayList
       .map((item) => `${isUrgent(item) ? '[긴급] ' : ''}${item.title || ''}`)
       .join('\n');
-    pushDataRow([dayLabel, titles, holiday ? `공휴일 · ${holiday}` : '']);
+    pushDataRow([dayLabel, titles, holiday ? `공휴일 · ${holiday}` : '', count]);
   }
 
   sheet.getColumn(1).width = 10;
   sheet.getColumn(2).width = 42;
   sheet.getColumn(3).width = 22;
+  sheet.getColumn(4).width = 8;
 
   const buffer = await workbook.xlsx.writeBuffer();
   saveAs(
@@ -1278,7 +1311,7 @@ export default function WorkBoardModule() {
 
         <div className="flex-1 min-h-0 grid grid-cols-1 xl:grid-cols-[minmax(320px,0.95fr)_minmax(0,1.35fr)] gap-4 overflow-y-auto xl:overflow-hidden">
           <section className="min-h-0 xl:h-full bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
-            <div className="px-4 py-2.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3 shrink-0">
+            <div className="px-4 py-2.5 min-h-[3.25rem] border-b border-teal-100 bg-teal-50 flex flex-wrap items-center justify-between gap-3 shrink-0">
               <div className="min-w-0">
                 <p className="text-[10px] font-medium text-slate-500 uppercase tracking-widest">
                   Work Board Calendar
@@ -1358,7 +1391,7 @@ export default function WorkBoardModule() {
                     setViewMonth(nowM);
                     setSelectedDate(today);
                   }}
-                  className="h-7 px-2 rounded-md bg-slate-100 text-slate-700 text-[10px] font-medium hover:bg-slate-200"
+                  className="h-7 px-2 rounded-md border border-slate-300 bg-white text-slate-700 text-[10px] font-medium hover:bg-teal-50 hover:border-teal-300"
                 >
                   오늘
                 </button>
@@ -1492,16 +1525,16 @@ export default function WorkBoardModule() {
           <section className="min-h-0 xl:h-full flex flex-col gap-2 overflow-hidden">
             <div className="shrink-0 space-y-1">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <p className="text-[10px] font-medium text-slate-500 uppercase tracking-widest">
-                    Selected Day
-                  </p>
-                  <h2 className="text-[13px] font-semibold text-slate-900 tabular-nums leading-tight inline-flex items-center gap-1.5 flex-wrap">
-                    {formatDotDate(asYmd(selectedDate, today))}
-                    <span className="text-[11px] font-normal text-slate-500">
-                      {dayItems.length}건
-                    </span>
+                <div className="min-w-0 flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                  <h2 className="text-[16px] font-semibold text-slate-900 leading-tight shrink-0">
+                    일별 워크보드
                   </h2>
+                  <p className="text-[15px] font-semibold text-slate-800 tabular-nums leading-tight">
+                    {formatDotDate(asYmd(selectedDate, today))}
+                  </p>
+                  <span className="text-[12px] font-semibold text-indigo-600 bg-indigo-50 border border-indigo-100 px-1.5 py-0.5 rounded shrink-0">
+                    {dayItems.length}건
+                  </span>
                 </div>
                 <div className="inline-flex items-stretch rounded-lg border border-slate-200 overflow-hidden shadow-sm shrink-0">
                   <button

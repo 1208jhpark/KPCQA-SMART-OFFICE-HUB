@@ -12,6 +12,10 @@ import {
   supplyRequestStatusLabel,
   type SupplyRequestStatus,
 } from '@/utils/supplyRequestStatus';
+import {
+  getSupplyIssueUnits,
+  parseSupplyRequestNote,
+} from '@/utils/supplyIssueUnits';
 import LoadingState from '@/components/common/LoadingState';
 import WindowedPagination from '@/components/common/WindowedPagination';
 import DeptAssigneeLine, { useDeptAssignees } from '@/components/common/DeptAssigneeLine';
@@ -570,12 +574,10 @@ function MasterRequestContent({ currentUser: propUser }: { currentUser?: any }) 
 
     try {
       const rows = target.map((r, idx) => {
-        let sUnit = '';
-        try {
-          const itemExt = r.item?.description ? JSON.parse(r.item.description) : {};
-          sUnit = r.unit || itemExt.s_unit || itemExt.r_unit || '';
-        } catch (e) {}
-
+        const issueUnits = getSupplyIssueUnits(r.item?.description);
+        const noteMeta = parseSupplyRequestNote(r.note);
+        const sUnit = noteMeta.displayUnit || issueUnits.s_unit;
+        const displayQty = noteMeta.displayQty ?? (Number(r.qty) || 0);
         const itemName = r.item_name || r.item?.name || '';
         const statusKo = supplyRequestStatusLabel(r.status);
         return {
@@ -584,8 +586,8 @@ function MasterRequestContent({ currentUser: propUser }: { currentUser?: any }) 
           소속조직: r.dept_name || '-',
           신청자: r.user_name || '-',
           물품명: itemName || '-',
-          신청수량: sUnit ? `${r.qty} ${sUnit}` : Number(r.qty) || 0,
-          '신청자 특이요청 사항': r.note || '-',
+          신청수량: sUnit ? `${displayQty} ${sUnit}` : displayQty,
+          '신청자 특이요청 사항': noteMeta.userNote || '-',
           처리자: r.admin_name || '-',
           처리일시: r.processedAt ? formatKSTDateTime(r.processedAt) || '-' : '-',
           상태: statusKo || '-',
@@ -1317,8 +1319,10 @@ function MasterRequestContent({ currentUser: propUser }: { currentUser?: any }) 
                   const isCompleted = isCompletedSupplyRequest(req.status);
                   const statusLabel = supplyRequestStatusLabel(req.status);
                   const itemName = req.item_name || req.item?.name || '(삭제된 물품)';
-                  const itemExt = req.item?.description ? JSON.parse(req.item.description) : {};
-                  const sUnit = req.unit || itemExt.r_unit || itemExt.s_unit || 'EA';
+                  const issueUnits = getSupplyIssueUnits(req.item?.description);
+                  const noteMeta = parseSupplyRequestNote(req.note);
+                  const sUnit = noteMeta.displayUnit || issueUnits.s_unit;
+                  const displayQty = noteMeta.displayQty ?? (Number(req.qty) || 0);
                   const processDate = getKSTDateString(req.processedAt) || '-';
                   const createdDate = getKSTDateString(req.createdAt) || '-';
                   const rowNo = filteredRequests.length - ((currentPage - 1) * itemsPerPage + i);
@@ -1348,11 +1352,18 @@ function MasterRequestContent({ currentUser: propUser }: { currentUser?: any }) 
                         <span className={`truncate ${isRejected ? '' : 'text-slate-800'}`}>{req.user_name || '-'}</span>
                       </td>
                       <td className={`px-2 text-left truncate ${isRejected ? '' : 'text-slate-800'}`} title={itemName}>{itemName}</td>
-                      <td className={`px-2 text-center font-mono whitespace-nowrap tabular-nums ${isRejected ? '' : 'text-slate-800'}`}>
-                        {req.qty}
+                      <td
+                        className={`px-2 text-center font-mono whitespace-nowrap tabular-nums ${isRejected ? '' : 'text-slate-800'}`}
+                        title={
+                          noteMeta.bq && noteMeta.displayUnit && noteMeta.displayUnit !== issueUnits.s_unit
+                            ? `재고차감 ${noteMeta.bq}${issueUnits.s_unit}`
+                            : undefined
+                        }
+                      >
+                        {displayQty}
                         <span className={`text-[11px] font-sans ml-0.5 ${isRejected ? '' : 'text-slate-500'}`}>{sUnit}</span>
                       </td>
-                      <td className={`px-2 text-left truncate ${isRejected ? '' : 'text-slate-700'}`} title={req.note}>{req.note || '-'}</td>
+                      <td className={`px-2 text-left truncate ${isRejected ? '' : 'text-slate-700'}`} title={noteMeta.userNote || undefined}>{noteMeta.userNote || '-'}</td>
                       {activeFolder === 'COMPLETED' && (
                         <>
                           <td className="px-2 text-left border-l border-slate-200">

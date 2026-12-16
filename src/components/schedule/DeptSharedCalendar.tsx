@@ -61,18 +61,22 @@ const COLORS = [
 const MAX_VISIBLE_LANES = 4;
 const LANE_H = 14;
 
-/** 연한 띠에도 읽히도록 배경 밝기에 따라 글자색 */
-function contrastText(bg: string): string {
-  const h = String(bg || '')
+/** 용도색 → 흰 톤에 섞어 채도 낮춤 (Detail·월간 칩 본문 가독성) */
+function softEventFill(bg: string, mixWhite = 0.86): string {
+  let h = String(bg || '')
     .replace('#', '')
     .trim();
-  if (h.length < 6) return '#ffffff';
+  if (h.length === 3) h = h.split('').map((c) => c + c).join('');
+  if (h.length < 6) return 'rgb(241,245,249)';
   const r = parseInt(h.slice(0, 2), 16);
   const g = parseInt(h.slice(2, 4), 16);
   const b = parseInt(h.slice(4, 6), 16);
-  if ([r, g, b].some((n) => Number.isNaN(n))) return '#ffffff';
-  const y = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-  return y > 0.62 ? '#0f172a' : '#ffffff';
+  if ([r, g, b].some((n) => Number.isNaN(n))) return 'rgb(241,245,249)';
+  const t = Math.min(1, Math.max(0, mixWhite));
+  const wr = Math.round(r + (255 - r) * t);
+  const wg = Math.round(g + (255 - g) * t);
+  const wb = Math.round(b + (255 - b) * t);
+  return `rgb(${wr},${wg},${wb})`;
 }
 
 function pad2(n: number) {
@@ -116,7 +120,7 @@ function composeTimeText(start_time: string, end_time: string) {
   return '';
 }
 
-/** 내용/프로젝트 복수 항목 — title 필드에 줄바꿈으로 저장 */
+/** 줄바꿈 목록 (상세프로젝트·레거시 title) */
 function splitTitles(raw: string): string[] {
   const parts = String(raw || '')
     .split(/\n+/)
@@ -129,15 +133,81 @@ function joinTitles(titles: string[]): string {
   return titles.map((t) => String(t || '').trim()).filter(Boolean).join('\n');
 }
 
-function formatTitlesInline(raw: string): string {
-  return splitTitles(raw).filter(Boolean).join(' · ');
+/** 메인 제목 — title 첫 줄 (캘린더 표기용) */
+function getMainTitle(ev: Pick<CalEvent, 'title'>): string {
+  return splitTitles(ev.title || '').filter(Boolean)[0] || '';
 }
 
-/** 인쇄 HTML용 — 복수 내용/프로젝트는 줄바꿈 */
-function formatTitlesHtml(raw: string): string {
-  const parts = splitTitles(raw).filter(Boolean);
+/**
+ * 상세 프로젝트 — note 우선.
+ * 레거시(복수 title 줄바꿈)는 title 2번째 줄부터.
+ */
+function getDetailTitles(ev: Pick<CalEvent, 'title' | 'note'>): string[] {
+  const fromNote = splitTitles(String(ev.note || '')).filter(Boolean);
+  if (fromNote.length > 0) return fromNote;
+  return splitTitles(ev.title || '').filter(Boolean).slice(1);
+}
+
+/** 툴팁·title 속성용 — [메인] 상세… */
+function formatEventTitlesInline(ev: Pick<CalEvent, 'title' | 'note'>): string {
+  const main = getMainTitle(ev);
+  const details = getDetailTitles(ev);
+  if (!main && details.length === 0) return '';
+  const head = main ? `[${main}]` : '';
+  if (details.length === 0) return head;
+  return head ? `${head} ${details.join(' · ')}` : details.join(' · ');
+}
+
+/** Detail 블록 — 메인 [대괄호]·진한색, 상세는 회색 */
+function EventTitleDetail({
+  ev,
+  className = '',
+}: {
+  ev: Pick<CalEvent, 'title' | 'note'>;
+  className?: string;
+}) {
+  const main = getMainTitle(ev);
+  const details = getDetailTitles(ev);
+  if (!main && details.length === 0) {
+    return <span className={className}>—</span>;
+  }
+  return (
+    <span className={`truncate min-w-0 ${className}`.trim()}>
+      {main ? (
+        <span className="font-semibold text-indigo-600">[{main}]</span>
+      ) : null}
+      {details.length > 0 ? (
+        <span className="font-semibold text-slate-900">
+          {main ? ' ' : ''}
+          {details.join(' · ')}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+/** 엑셀 등 — 메인 + 상세 줄바꿈 */
+function formatEventTitlesMultiline(ev: Pick<CalEvent, 'title' | 'note'>): string {
+  const main = getMainTitle(ev);
+  const details = getDetailTitles(ev);
+  return [main, ...details].filter(Boolean).join('\n');
+}
+
+/** 인쇄 HTML용 — 메인 + 상세(있으면 줄바꿈) */
+function formatTitlesHtml(ev: Pick<CalEvent, 'title' | 'note'> | string): string {
+  if (typeof ev === 'string') {
+    const parts = splitTitles(ev).filter(Boolean);
+    if (parts.length === 0) return '';
+    return parts.map((t) => escapeHtml(t)).join('<br/>');
+  }
+  const main = getMainTitle(ev);
+  const details = getDetailTitles(ev);
+  const parts = [main, ...details].filter(Boolean);
   if (parts.length === 0) return '';
-  return parts.map((t) => escapeHtml(t)).join('<br/>');
+  if (details.length === 0) return escapeHtml(main);
+  return `${escapeHtml(main)}<br/><span style="color:#64748b;font-size:11px">${details
+    .map((t) => escapeHtml(t))
+    .join(' · ')}</span>`;
 }
 
 /** 참석자: 4명까지 한 줄 고정, 5명부터 줄바꿈(칸 너비로 중간 끊김 방지) */
@@ -212,7 +282,8 @@ function buildTimelineSpans(dayEvents: CalEvent[]): {
     }
     if (startIdx < 0) startIdx = endIdx;
     // 종료 시각까지 보이게: 블록 하단이 종료 슬롯 줄에 오도록 exclusive end
-    if (endIdx < 0) endIdx = startIdx + 1;
+    // 미설정 시 기본 1시간(슬롯 2칸), 종료≤시작이면 최소 1칸
+    if (endIdx < 0) endIdx = startIdx + 2;
     else if (endIdx <= startIdx) endIdx = startIdx + 1;
 
     endIdx = Math.min(TIME_OPTIONS.length, endIdx);
@@ -332,7 +403,7 @@ function buildMonthPrintHtml(opts: {
         detailRows.push(`
           <tr>
             <td>${escapeHtml(String(ev.time_text || '').trim() || '—')}</td>
-            <td>${formatTitlesHtml(ev.title || '')}</td>
+            <td>${formatTitlesHtml(ev)}</td>
             <td>${escapeHtml(String(ev.location || '').trim() || '—')}</td>
             <td>${escapeHtml(String(ev.attendees || '').trim() || '—')}</td>
           </tr>`);
@@ -524,13 +595,10 @@ async function downloadDayScheduleExcel(opts: {
   } else {
     for (const ev of dayEvents) {
       const purpose = resolvePurposeForPrint(ev, purposes);
-      const titles = splitTitles(String(ev.title || ''))
-        .filter(Boolean)
-        .join('\n');
       pushDataRow([
         String(ev.time_text || '').trim(),
         purpose.label,
-        titles,
+        formatEventTitlesMultiline(ev),
         String(ev.location || '').trim(),
         String(ev.attendees || '').trim(),
       ]);
@@ -639,14 +707,11 @@ async function downloadMonthScheduleExcel(opts: {
 
     for (const ev of dayEvents) {
       const purpose = resolvePurposeForPrint(ev, purposes);
-      const titles = splitTitles(String(ev.title || ''))
-        .filter(Boolean)
-        .join('\n');
       pushDataRow([
         firstOfDay ? dayLabel : '',
         String(ev.time_text || '').trim(),
         purpose.label,
-        titles,
+        formatEventTitlesMultiline(ev),
         String(ev.location || '').trim(),
         String(ev.attendees || '').trim(),
       ]);
@@ -722,7 +787,7 @@ function buildDayPrintHtml(opts: {
         <tr>
           <td class="time">${escapeHtml(String(ev.time_text || '').trim() || '')}</td>
           <td class="purpose">${escapeHtml(purpose.label)}</td>
-          <td>${formatTitlesHtml(ev.title || '')}</td>
+          <td>${formatTitlesHtml(ev)}</td>
           <td>${escapeHtml(String(ev.location || '').trim() || '')}</td>
           <td class="attendees">${formatAttendeesHtml(String(ev.attendees || ''))}</td>
         </tr>`);
@@ -914,6 +979,22 @@ function segmentsOverlap(a: WeekSeg, b: WeekSeg) {
   return !(a.endCol < b.startCol || a.startCol > b.endCol);
 }
 
+/** 시간 미지정·종일 — 월간에서 컬러 바로 표시 */
+function isAllDayEvent(ev: CalEvent): boolean {
+  const times = parseTimeText(String(ev.time_text || ''));
+  return !times.start_time && !times.end_time;
+}
+
+/** 월간 레인 정렬용 — 시작 시각(분). 종일은 0(맨 위). */
+function eventStartSortMinutes(ev: CalEvent): number {
+  const times = parseTimeText(String(ev.time_text || ''));
+  const t = times.start_time || times.end_time;
+  if (!t) return 0;
+  const [h, m] = t.split(':').map(Number);
+  if (Number.isNaN(h) || Number.isNaN(m)) return 0;
+  return h * 60 + m;
+}
+
 /** 주(7칸) 단위로 일정을 레인에 배치 (휴일은 띠 없이 날짜 아래 텍스트) */
 function layoutWeekLanes(
   week: Array<DayCell | null>,
@@ -937,7 +1018,7 @@ function layoutWeekLanes(
     if (startCol < 0) continue;
     items.push({
       key: `e-${ev.id}-${week[startCol]?.dateStr || startCol}`,
-      title: formatTitlesInline(ev.title) || ev.title || '—',
+      title: getMainTitle(ev) || '—',
       color: ev.color || COLORS[0],
       startCol,
       endCol,
@@ -947,6 +1028,12 @@ function layoutWeekLanes(
 
   items.sort((a, b) => {
     if (a.startCol !== b.startCol) return a.startCol - b.startCol;
+    const allA = isAllDayEvent(a.event);
+    const allB = isAllDayEvent(b.event);
+    if (allA !== allB) return allA ? -1 : 1;
+    const ta = eventStartSortMinutes(a.event);
+    const tb = eventStartSortMinutes(b.event);
+    if (ta !== tb) return ta - tb;
     const da = a.endCol - a.startCol;
     const db = b.endCol - b.startCol;
     if (da !== db) return db - da;
@@ -981,6 +1068,7 @@ function renderLaneRow(
       col += 1;
     }
     const span = seg.endCol - seg.startCol + 1;
+    const allDay = isAllDayEvent(seg.event);
     nodes.push(
       <button
         key={seg.key}
@@ -990,16 +1078,26 @@ function renderLaneRow(
           onSegClick(seg);
         }}
         title={seg.title}
-        className="min-w-0 truncate rounded-sm px-1 text-[10px] font-medium text-left hover:opacity-90"
+        className={
+          allDay
+            ? 'min-w-0 truncate rounded-sm px-1 text-[10px] font-medium text-left text-slate-800 hover:opacity-90'
+            : 'min-w-0 flex items-center gap-1 rounded-sm px-0.5 text-[10px] font-medium text-left text-slate-700 hover:bg-slate-100/80'
+        }
         style={{
           gridColumn: `span ${span}`,
           height: LANE_H,
           lineHeight: `${LANE_H}px`,
-          backgroundColor: seg.color,
-          color: contrastText(seg.color),
+          backgroundColor: allDay ? softEventFill(seg.color, 0.72) : 'transparent',
         }}
       >
-        {seg.title}
+        {!allDay ? (
+          <span
+            className="w-1.5 h-1.5 rounded-full shrink-0"
+            style={{ backgroundColor: seg.color || COLORS[0] }}
+            aria-hidden
+          />
+        ) : null}
+        <span className="truncate min-w-0">{seg.title}</span>
       </button>
     );
     col = seg.endCol + 1;
@@ -1025,7 +1123,10 @@ type ModalState =
   | {
       mode: 'create' | 'edit';
       id?: string;
-      titles: string[];
+      /** 메인 내용/프로젝트 1개 */
+      title: string;
+      /** 하위 상세 프로젝트 (+추가) */
+      details: string[];
       location: string;
       start_time: string;
       end_time: string;
@@ -1064,6 +1165,7 @@ export default function DeptSharedCalendar() {
   const [modal, setModal] = useState<ModalState>(null);
   const [purposeEdit, setPurposeEdit] = useState<PurposeEditState>(null);
   const [manageOpen, setManageOpen] = useState(false);
+  const savingRef = useRef(false);
 
   const monthRange = useMemo(() => {
     const from = ymd(viewYear, viewMonth, 1);
@@ -1201,11 +1303,12 @@ export default function DeptSharedCalendar() {
     let end_time = '';
     if (start_time) {
       const idx = TIME_OPTIONS.indexOf(start_time);
-      end_time = idx >= 0 && idx + 1 < TIME_OPTIONS.length ? TIME_OPTIONS[idx + 1] : '';
+      end_time = idx >= 0 && idx + 2 < TIME_OPTIONS.length ? TIME_OPTIONS[idx + 2] : '';
     }
     setModal({
       mode: 'create',
-      titles: [''],
+      title: '',
+      details: [],
       location: '',
       start_time,
       end_time,
@@ -1222,10 +1325,12 @@ export default function DeptSharedCalendar() {
     const purposeId = ev.color_purpose_id || null;
     const purpose = purposeId ? purposes.find((p) => p.id === purposeId) : null;
     const times = parseTimeText(String(ev.time_text || ''));
+    const details = getDetailTitles(ev);
     setModal({
       mode: 'edit',
       id: ev.id,
-      titles: splitTitles(ev.title || ''),
+      title: getMainTitle(ev),
+      details: details.length > 0 ? details : [],
       location: String(ev.location || ''),
       start_time: times.start_time,
       end_time: times.end_time,
@@ -1246,15 +1351,17 @@ export default function DeptSharedCalendar() {
   };
 
   const saveModal = async () => {
-    if (!modal) return;
-    const title = joinTitles(modal.titles);
+    if (!modal || savingRef.current) return;
+    const title = String(modal.title || '').trim();
     if (!title) return alert('내용/프로젝트를 입력해 주세요.');
     if (!parseYmd(modal.start_date)) return alert('시작일을 확인해 주세요.');
+    savingRef.current = true;
     setBusy(true);
     try {
       const payload = {
         id: modal.id,
-        title,
+        title: title.slice(0, 800),
+        note: joinTitles(modal.details).slice(0, 500),
         location: modal.location.trim(),
         time_text: composeTimeText(modal.start_time, modal.end_time),
         attendees: modal.attendees.trim(),
@@ -1276,6 +1383,7 @@ export default function DeptSharedCalendar() {
       setModal(null);
       await load();
     } finally {
+      savingRef.current = false;
       setBusy(false);
     }
   };
@@ -1365,19 +1473,20 @@ export default function DeptSharedCalendar() {
     {/* 좌: 달력 / 우: Detail — 1:1 */}
     <div className="h-full min-h-0 grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
       <div className="min-w-0 min-h-0 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
-      <div className="px-4 py-2.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0">
-          <p className="text-[10px] font-medium text-slate-500 uppercase tracking-widest">
+      <div className="px-4 py-2.5 min-h-[3.25rem] border-b border-sky-100 bg-sky-50 flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div className="min-w-0 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+          <p className="text-[10px] font-medium text-slate-500 uppercase tracking-widest leading-none">
             Shared Team Calendar
           </p>
-          <div className="mt-0.5 flex items-baseline gap-2 min-w-0">
-            <h2 className="text-sm font-semibold text-slate-900 shrink-0 truncate">
-              공유 일정{unitName ? ` (${unitName})` : ''}
-            </h2>
-            <p className="text-[10px] font-normal text-slate-400 truncate min-w-0">
-              해당 소속 부서원만 보는 공유 일정표 · 상위 본부·하위 소속 제외
-            </p>
-          </div>
+          <h2 className="text-[16px] font-semibold text-slate-900 truncate leading-tight">
+            공유 일정{unitName ? ` (${unitName})` : ''}
+          </h2>
+          <p
+            className="text-[10px] font-normal text-slate-400 truncate min-w-0 max-w-[14rem] hidden xl:inline"
+            title="해당 소속 부서원만 보는 공유 일정표 · 상위 본부·하위 소속 제외"
+          >
+            해당 소속 부서원만 보는 공유 일정표
+          </p>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
           <button
@@ -1476,7 +1585,7 @@ export default function DeptSharedCalendar() {
           onClick={() => setManageOpen(true)}
           className="ml-auto h-7 px-2.5 rounded-md border border-slate-200 bg-white text-slate-700 text-[10px] font-medium hover:bg-slate-50 shrink-0"
         >
-          색상 관리
+          용도구분설정
         </button>
       </div>
 
@@ -1661,18 +1770,18 @@ export default function DeptSharedCalendar() {
 
       {/* Detail — 시간 타임라인 */}
       <div className="min-w-0 min-h-0 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
-        <div className="px-3 py-2.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className="px-4 py-2.5 min-h-[3.25rem] border-b border-sky-100 bg-sky-50 flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div className="min-w-0 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
             <p className="text-[10px] font-medium text-slate-500 uppercase tracking-widest leading-none">
               Detail
             </p>
-            <p className="text-[13px] font-medium text-slate-900 tabular-nums leading-tight">
+            <p className="text-[16px] font-semibold text-slate-900 tabular-nums leading-tight">
               {formatDotDate(selectedDate)}
             </p>
             {selectedHoliday ? (
               <p className="text-[11px] font-normal text-rose-500 truncate">{selectedHoliday}</p>
             ) : null}
-            <span className="text-[10px] font-medium text-indigo-600 bg-indigo-50 border border-indigo-100 px-1.5 py-0.5 rounded shrink-0">
+            <span className="text-[13px] font-semibold text-indigo-600 bg-indigo-50 border border-indigo-100 px-2 py-0.5 rounded shrink-0">
               {selectedDayEvents.length}건
             </span>
           </div>
@@ -1754,10 +1863,10 @@ export default function DeptSharedCalendar() {
                   />
                   <div className="min-w-0 flex-1">
                     <p
-                      className="text-[11px] font-medium text-slate-800 truncate"
-                      title={formatTitlesInline(ev.title) || ev.title}
+                      className="text-[11px] truncate"
+                      title={formatEventTitlesInline(ev)}
                     >
-                      {formatTitlesInline(ev.title) || '—'}
+                      <EventTitleDetail ev={ev} />
                     </p>
                     <p className="text-[10px] text-slate-500 mt-0.5 truncate">
                       {[ev.location?.trim(), ev.attendees?.trim()].filter(Boolean).join(' · ') ||
@@ -1836,18 +1945,18 @@ export default function DeptSharedCalendar() {
                       e.stopPropagation();
                       openEdit(span.ev);
                     }}
-                    className="absolute pointer-events-auto text-left rounded-md border border-slate-200 bg-white/95 px-2 py-1 hover:border-indigo-300 hover:bg-indigo-50/50 transition-colors shadow-sm overflow-hidden z-[1]"
+                    className="absolute pointer-events-auto text-left rounded-md border border-slate-200/80 px-2 py-1 hover:border-indigo-300 transition-colors shadow-sm overflow-hidden z-[1]"
                     style={{
                       top,
                       height,
                       left: `calc(${leftPct}% + 6px)`,
                       width: `calc(${widthPct}% - 8px)`,
                       borderLeftWidth: 3,
-                      borderLeftColor: color,
-                      backgroundColor: `${color}18`,
+                      borderLeftColor: softEventFill(color, 0.35),
+                      backgroundColor: softEventFill(color, 0.88),
                     }}
                     title={[
-                      formatTitlesInline(span.ev.title),
+                      formatEventTitlesInline(span.ev),
                       span.rangeLabel,
                       span.ev.location,
                       span.ev.attendees,
@@ -1855,35 +1964,21 @@ export default function DeptSharedCalendar() {
                       .filter(Boolean)
                       .join(' · ')}
                   >
-                    <div className="flex items-baseline justify-between gap-1 min-w-0">
+                    <div className="flex items-baseline justify-between gap-1.5 min-w-0">
                       <div className="min-w-0 flex-1">
-                        {height >= TIMELINE_SLOT_H * 1.6 &&
-                        splitTitles(span.ev.title).filter(Boolean).length > 1 ? (
-                          splitTitles(span.ev.title)
-                            .filter(Boolean)
-                            .map((name, i) => (
-                              <p
-                                key={`${span.ev.id}-t-${i}`}
-                                className="text-[11px] font-medium text-slate-800 truncate leading-tight"
-                              >
-                                {name}
-                              </p>
-                            ))
-                        ) : (
-                          <p className="text-[11px] font-medium text-slate-800 truncate">
-                            {formatTitlesInline(span.ev.title) || '—'}
-                          </p>
-                        )}
+                        <p className="text-[12px] truncate">
+                          <EventTitleDetail ev={span.ev} />
+                        </p>
                       </div>
                       {span.rangeLabel ? (
-                        <span className="text-[9px] tabular-nums text-slate-500 shrink-0">
+                        <span className="text-[12px] font-semibold tabular-nums text-indigo-600 shrink-0">
                           {span.rangeLabel}
                         </span>
                       ) : null}
                     </div>
                     {height >= TIMELINE_SLOT_H * 1.2 &&
                       (span.ev.location?.trim() || span.ev.attendees?.trim()) && (
-                        <p className="text-[10px] text-slate-600 mt-0.5 truncate">
+                        <p className="text-[11px] text-slate-600 mt-0.5 truncate">
                           {[span.ev.location?.trim(), span.ev.attendees?.trim()]
                             .filter(Boolean)
                             .join(' · ')}
@@ -1900,77 +1995,89 @@ export default function DeptSharedCalendar() {
 
       {modal && (
         <div className="fixed inset-0 z-[400] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-[1px]">
-          <div className="bg-white w-full max-w-lg rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-100 bg-slate-50">
+          <div className="bg-white w-full max-w-lg rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[min(90vh,760px)]">
+            <div className="px-5 py-2.5 border-b border-slate-100 bg-slate-50 shrink-0">
               <h3 className="text-sm font-semibold text-slate-900">
                 {modal.mode === 'create' ? '새 일정 등록' : '일정 수정'}
               </h3>
-              <p className="text-[11px] font-normal text-slate-500 mt-0.5">
-                {unitName || '소속'} 전원에게 바로 공유됩니다
-              </p>
               {modal.mode === 'edit' ? (
-                <p className="text-[10px] font-medium text-slate-900 mt-1.5 leading-snug">
+                <p className="text-[10px] font-medium text-slate-900 mt-1 leading-snug">
                   등록자 · {String(modal.creator_name || '').trim() || '-'}
                   {' · '}
                   등록일 · {formatKSTDateTimeMinute(modal.createdAt) || '-'}
                 </p>
               ) : null}
             </div>
-            <div className="p-5 space-y-3">
+            <div className="p-5 space-y-3 overflow-y-auto min-h-0 flex-1">
               <div>
-                <div className="flex items-center justify-between gap-2 mb-1">
-                  <label className="text-[10px] font-medium text-slate-500">
-                    내용/프로젝트
-                  </label>
+                <label className="text-[13px] font-semibold text-slate-700 block mb-1">
+                  내용/프로젝트
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={modal.title}
+                    maxLength={120}
+                    onChange={(e) => setModal({ ...modal, title: e.target.value })}
+                    placeholder="예: 프로젝트명 등"
+                    className="flex-1 min-w-0 h-10 px-3 rounded-xl border border-slate-200 text-sm font-normal outline-none focus:ring-2 focus:ring-indigo-200"
+                    autoFocus
+                  />
                   <button
                     type="button"
+                    title="상세프로젝트 추가"
                     onClick={() =>
-                      setModal({ ...modal, titles: [...modal.titles, ''] })
+                      setModal({ ...modal, details: [...modal.details, ''] })
                     }
-                    className="h-6 px-2 rounded-md text-[10px] font-medium text-indigo-600 bg-indigo-50 border border-indigo-100 hover:bg-indigo-100"
+                    className="h-10 shrink-0 px-2.5 rounded-xl text-[11px] font-medium text-indigo-600 bg-indigo-50 border border-indigo-100 hover:bg-indigo-100 whitespace-nowrap"
                   >
-                    + 추가
+                    +상세프로젝트 추가
                   </button>
                 </div>
-                <div className="space-y-1.5">
-                  {modal.titles.map((t, idx) => (
-                    <div key={`title-${idx}`} className="flex items-center gap-1.5">
-                      <input
-                        type="text"
-                        value={t}
-                        maxLength={120}
-                        onChange={(e) => {
-                          const next = [...modal.titles];
-                          next[idx] = e.target.value;
-                          setModal({ ...modal, titles: next });
-                        }}
-                        placeholder={
-                          idx === 0 ? '예: 프로젝트명 등' : `프로젝트명 ${idx + 1}`
-                        }
-                        className="flex-1 min-w-0 h-10 px-3 rounded-xl border border-slate-200 text-sm font-normal outline-none focus:ring-2 focus:ring-indigo-200"
-                        autoFocus={idx === 0}
-                      />
-                      {modal.titles.length > 1 ? (
+                {modal.details.length > 0 ? (
+                  <div className="mt-1.5 space-y-1 max-h-[9rem] overflow-y-auto pr-0.5">
+                    {modal.details.map((t, idx) => (
+                      <div key={`detail-${idx}`} className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className="w-4 shrink-0 text-center text-[12px] font-medium text-slate-400"
+                          aria-hidden
+                        >
+                          └
+                        </span>
+                        <input
+                          type="text"
+                          value={t}
+                          maxLength={120}
+                          onChange={(e) => {
+                            const next = [...modal.details];
+                            next[idx] = e.target.value;
+                            setModal({ ...modal, details: next });
+                          }}
+                          placeholder={`상세 ${idx + 1}`}
+                          className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-slate-200 text-[12px] font-normal outline-none focus:ring-2 focus:ring-indigo-200"
+                        />
                         <button
                           type="button"
                           onClick={() =>
                             setModal({
                               ...modal,
-                              titles: modal.titles.filter((_, i) => i !== idx),
+                              details: modal.details.filter((_, i) => i !== idx),
                             })
                           }
-                          className="h-10 w-9 shrink-0 rounded-xl border border-slate-200 text-slate-400 hover:text-red-500 hover:border-red-200 hover:bg-red-50 text-sm"
-                          aria-label="항목 삭제"
+                          className="h-8 w-7 shrink-0 rounded-lg border border-slate-200 text-slate-400 hover:text-red-500 hover:border-red-200 hover:bg-red-50 text-xs leading-none"
+                          aria-label="상세 삭제"
                         >
                           ×
                         </button>
-                      ) : null}
-                    </div>
-                  ))}
-                </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
               </div>
               <div>
-                <label className="text-[10px] font-medium text-slate-500 block mb-1">위치</label>
+                <label className="text-[13px] font-semibold text-slate-700 block mb-1">
+                  위치
+                </label>
                 <input
                   type="text"
                   value={modal.location}
@@ -1981,7 +2088,9 @@ export default function DeptSharedCalendar() {
                 />
               </div>
               <div>
-                <label className="text-[10px] font-medium text-slate-500 block mb-1">참석자</label>
+                <label className="text-[13px] font-semibold text-slate-700 block mb-1">
+                  참석자
+                </label>
                 <input
                   type="text"
                   value={modal.attendees}
@@ -1995,7 +2104,9 @@ export default function DeptSharedCalendar() {
               <div className="pt-1 border-t border-slate-100">
                 <div className="grid grid-cols-2 gap-2 mt-3">
                   <div>
-                    <label className="text-[10px] font-medium text-slate-500 block mb-1">시작일</label>
+                    <label className="text-[13px] font-semibold text-slate-700 block mb-1">
+                      시작일
+                    </label>
                     <input
                       type="date"
                       value={modal.start_date}
@@ -2009,7 +2120,7 @@ export default function DeptSharedCalendar() {
                       }
                       className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm font-normal outline-none focus:ring-2 focus:ring-indigo-200"
                     />
-                    <label className="text-[10px] font-medium text-slate-500 block mb-1 mt-2">
+                    <label className="text-[13px] font-semibold text-slate-700 block mb-1 mt-2">
                       시작 시간
                     </label>
                     <select
@@ -2030,7 +2141,9 @@ export default function DeptSharedCalendar() {
                     </select>
                   </div>
                   <div>
-                    <label className="text-[10px] font-medium text-slate-500 block mb-1">종료일</label>
+                    <label className="text-[13px] font-semibold text-slate-700 block mb-1">
+                      종료일
+                    </label>
                     <input
                       type="date"
                       value={modal.end_date}
@@ -2038,8 +2151,8 @@ export default function DeptSharedCalendar() {
                       onChange={(e) => setModal({ ...modal, end_date: e.target.value })}
                       className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm font-normal outline-none focus:ring-2 focus:ring-indigo-200"
                     />
-                    <label className="text-[10px] font-medium text-slate-500 block mb-1 mt-2">
-                      종료 시간
+                    <label className="text-[13px] font-semibold text-slate-700 block mb-1 mt-2">
+                      종료 시간(미설정시 1시간)
                     </label>
                     <select
                       value={modal.end_time}
@@ -2061,13 +2174,13 @@ export default function DeptSharedCalendar() {
                 <div className="mt-3 space-y-3">
                   <div>
                     <div className="flex items-center justify-between mb-1.5">
-                      <label className="text-[10px] font-medium text-slate-500">
+                      <label className="text-[13px] font-semibold text-slate-700">
                         부서 공용
                       </label>
                       <button
                         type="button"
                         onClick={() => setManageOpen(true)}
-                        className="text-[10px] font-medium text-indigo-600 hover:text-indigo-800"
+                        className="text-[12px] font-medium text-indigo-600 hover:text-indigo-800"
                       >
                         관리
                       </button>
@@ -2109,7 +2222,7 @@ export default function DeptSharedCalendar() {
                     )}
                   </div>
                   <div>
-                    <label className="text-[10px] font-medium text-slate-500 block mb-1.5">
+                    <label className="text-[13px] font-semibold text-slate-700 block mb-1.5">
                       개인 설정
                     </label>
                     <div className="flex gap-2">
@@ -2139,7 +2252,8 @@ export default function DeptSharedCalendar() {
                 </div>
               </div>
 
-              <div className="flex gap-2 justify-between pt-1">
+            </div>
+            <div className="px-5 py-3 border-t border-slate-100 bg-slate-50/80 flex gap-2 justify-between shrink-0">
                 {modal.mode === 'edit' ? (
                   <button
                     type="button"
@@ -2163,35 +2277,23 @@ export default function DeptSharedCalendar() {
                   </button>
                   <button
                     type="button"
-                    disabled={busy || !modal.titles.some((t) => t.trim())}
+                    disabled={busy || !modal.title.trim()}
                     onClick={() => void saveModal()}
                     className="px-3.5 py-2 rounded-xl text-[11px] font-medium bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-40"
                   >
                     저장
                   </button>
                 </div>
-              </div>
             </div>
           </div>
         </div>
       )}
 
       {manageOpen && (
-        <div
-          className="fixed inset-0 z-[500] flex items-center justify-center bg-slate-900/40 p-4"
-          onClick={() => {
-            if (!busy) {
-              setManageOpen(false);
-              setPurposeEdit(null);
-            }
-          }}
-        >
-          <div
-            className="w-full max-w-md rounded-2xl bg-white shadow-xl border border-slate-200 p-5"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between gap-3 mb-3">
-              <div>
+        <div className="fixed inset-0 z-[500] flex items-center justify-center bg-slate-900/40 p-4">
+          <div className="w-full max-w-xl rounded-2xl bg-white shadow-xl border border-slate-200 p-5">
+            <div className="flex items-start justify-between gap-4 mb-3">
+              <div className="min-w-0 flex-1">
                 <p className="text-[10px] font-medium text-slate-500 uppercase tracking-widest">
                   Department Colors
                 </p>
@@ -2208,86 +2310,132 @@ export default function DeptSharedCalendar() {
                   setManageOpen(false);
                   setPurposeEdit(null);
                 }}
-                className="text-[12px] text-slate-500 hover:text-slate-800"
+                className="shrink-0 whitespace-nowrap h-8 px-3 rounded-lg border border-slate-300 bg-white text-[12px] font-medium text-slate-700 hover:bg-slate-50 hover:border-slate-400 disabled:opacity-40"
               >
                 닫기
               </button>
             </div>
 
-            <ul className="space-y-2 max-h-[40vh] overflow-y-auto mb-3">
-              {purposes.map((p) => (
-                <li
-                  key={p.id}
-                  className="flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2"
-                >
-                  <span
-                    className="w-4 h-4 rounded-full shrink-0"
-                    style={{ backgroundColor: p.color }}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <p className="text-[13px] font-medium text-slate-800 truncate">{p.label}</p>
-                    {p.updated_by_name ? (
-                      <p className="text-[10px] text-slate-400 truncate">
-                        최근 변경 · {p.updated_by_name}
+            <ul className="space-y-2 max-h-[50vh] overflow-y-auto mb-3">
+              {purposes.map((p) => {
+                const editing =
+                  purposeEdit?.mode === 'edit' && purposeEdit.id === p.id;
+                if (editing && purposeEdit) {
+                  return (
+                    <li
+                      key={p.id}
+                      className="rounded-xl border border-indigo-200 bg-indigo-50/40 px-3 py-2.5 space-y-2.5"
+                    >
+                      <input
+                        value={purposeEdit.label}
+                        onChange={(e) =>
+                          setPurposeEdit({ ...purposeEdit, label: e.target.value })
+                        }
+                        placeholder="용도명"
+                        maxLength={40}
+                        autoFocus
+                        className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white text-[13px] outline-none focus:ring-2 focus:ring-indigo-200"
+                      />
+                      <div className="flex flex-wrap gap-2">
+                        {COLORS.map((c) => (
+                          <button
+                            key={c}
+                            type="button"
+                            onClick={() =>
+                              setPurposeEdit({ ...purposeEdit, color: c })
+                            }
+                            className={`w-7 h-7 rounded-full border-2 ${
+                              purposeEdit.color === c
+                                ? 'border-slate-800 scale-110'
+                                : 'border-transparent'
+                            }`}
+                            style={{ backgroundColor: c }}
+                            aria-label={c}
+                          />
+                        ))}
+                      </div>
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => setPurposeEdit(null)}
+                          className="px-3 py-1.5 rounded-lg text-[11px] text-slate-600 hover:bg-white"
+                        >
+                          취소
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy || !purposeEdit.label.trim()}
+                          onClick={() => void savePurposeEdit()}
+                          className="px-3 py-1.5 rounded-lg text-[11px] font-medium bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-40"
+                        >
+                          저장
+                        </button>
+                      </div>
+                    </li>
+                  );
+                }
+                return (
+                  <li
+                    key={p.id}
+                    className="flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2"
+                  >
+                    <span
+                      className="w-4 h-4 rounded-full shrink-0"
+                      style={{ backgroundColor: p.color }}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[13px] font-medium text-slate-800 truncate">
+                        {p.label}
                       </p>
-                    ) : null}
-                  </div>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() =>
-                      setPurposeEdit({
-                        mode: 'edit',
-                        id: p.id,
-                        label: p.label,
-                        color: p.color,
-                      })
-                    }
-                    className="text-[11px] font-medium text-slate-600 hover:text-slate-900"
-                  >
-                    수정
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void deletePurpose(p)}
-                    className="text-[11px] font-medium text-rose-600 hover:text-rose-700"
-                  >
-                    삭제
-                  </button>
-                </li>
-              ))}
+                      {p.updated_by_name ? (
+                        <p className="text-[10px] text-slate-400 truncate">
+                          최근 변경 · {p.updated_by_name}
+                        </p>
+                      ) : null}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        setPurposeEdit({
+                          mode: 'edit',
+                          id: p.id,
+                          label: p.label,
+                          color: p.color,
+                        })
+                      }
+                      className="text-[11px] font-medium text-slate-600 hover:text-slate-900 shrink-0"
+                    >
+                      수정
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void deletePurpose(p)}
+                      className="text-[11px] font-medium text-rose-600 hover:text-rose-700 shrink-0"
+                    >
+                      삭제
+                    </button>
+                  </li>
+                );
+              })}
               {purposes.length === 0 ? (
-                <li className="py-6 text-center text-[12px] text-slate-400">등록된 용도 없음</li>
+                <li className="py-6 text-center text-[12px] text-slate-400">
+                  등록된 용도 없음
+                </li>
               ) : null}
             </ul>
 
-            {!purposeEdit ? (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() =>
-                  setPurposeEdit({
-                    mode: 'create',
-                    label: '',
-                    color: COLORS[0],
-                  })
-                }
-                className="w-full rounded-xl border border-dashed border-slate-300 py-2 text-[12px] font-medium text-slate-600 hover:bg-slate-50"
-              >
-                + 용도 추가
-              </button>
-            ) : (
+            {purposeEdit?.mode === 'create' ? (
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2.5">
-                <p className="text-[11px] font-medium text-slate-700">
-                  {purposeEdit.mode === 'create' ? '용도 추가' : '용도 수정'}
-                </p>
+                <p className="text-[11px] font-medium text-slate-700">용도 추가</p>
                 <input
                   value={purposeEdit.label}
                   onChange={(e) =>
                     setPurposeEdit({ ...purposeEdit, label: e.target.value })
                   }
-                  placeholder="예: 현장실사/외부심사, 심의"
+                  placeholder="예: 심의, 심사, 내부회의"
                   maxLength={40}
                   className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white text-[13px] outline-none focus:ring-2 focus:ring-indigo-200"
                 />
@@ -2326,6 +2474,21 @@ export default function DeptSharedCalendar() {
                   </button>
                 </div>
               </div>
+            ) : (
+              <button
+                type="button"
+                disabled={busy || purposeEdit?.mode === 'edit'}
+                onClick={() =>
+                  setPurposeEdit({
+                    mode: 'create',
+                    label: '',
+                    color: COLORS[0],
+                  })
+                }
+                className="w-full rounded-xl border border-dashed border-slate-300 py-2 text-[12px] font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+              >
+                + 용도 추가
+              </button>
             )}
           </div>
         </div>

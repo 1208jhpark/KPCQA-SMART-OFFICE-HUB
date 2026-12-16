@@ -9,6 +9,10 @@ import { getKSTDateString } from '@/utils/dateUtils';
 import { resolveInterfaceEditState, isSystemLv1User } from '@/lib/permission-utils';
 import { parseSupplyOwnerDepts, parseSupplyOwnerUnitIds, resolveTopOrgName } from '@/utils/orgUnits';
 import { isSupplyDirectStockLocked, withSupplyStockLocked } from '@/utils/supplyStockLock';
+import {
+  formatSupplyIssueUnitsLabel,
+  getSupplyIssueUnits,
+} from '@/utils/supplyIssueUnits';
 import LoadingState from '@/components/common/LoadingState';
 import DeptAssigneeLine, { useDeptAssignees } from '@/components/common/DeptAssigneeLine';
 import {
@@ -270,6 +274,8 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
       current_stock: 0,
       alert_qty: 0,
       r_unit: unitOptions[0]?.label || 'EA',
+      r_unit_2: '',
+      r_unit_2_ratio: '1',
       owner_depts: defaultOwner ? [defaultOwner] : [],
       owner_unit_ids: defaultId ? [defaultId] : [],
       note: '',
@@ -317,6 +323,7 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
     const owners = parseSupplyOwnerDepts(item.owner_dept);
     const ownerIds = parseSupplyOwnerUnitIds(item.owner_unit_ids);
     const stockLocked = isSupplyDirectStockLocked(item);
+    const issueUnits = getSupplyIssueUnits(ext);
     setEditModal({
       isNew: false,
       id: item.id,
@@ -326,7 +333,9 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
         const aq = Number(item.alert_qty);
         return Number.isFinite(aq) ? aq : 0;
       })(),
-      r_unit: ext.s_unit || ext.r_unit || 'EA',
+      r_unit: issueUnits.s_unit,
+      r_unit_2: issueUnits.s_unit_2,
+      r_unit_2_ratio: String(issueUnits.s_unit_2_ratio || 1),
       owner_depts: owners.length ? owners : (topOrgName ? [topOrgName] : []),
       owner_unit_ids: ownerIds.length
         ? ownerIds
@@ -364,6 +373,14 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
       ? editModal.owner_depts.map((n: string) => String(n).trim()).filter(Boolean)
       : [];
     if (!ownerDepts.length) return alert('물품소속(조직)을 1개 이상 선택해주세요.');
+    const sUnit = String(editModal.r_unit || '').trim();
+    if (!sUnit) return alert('기본 지급단위를 선택해 주세요.');
+    const sUnit2 = String(editModal.r_unit_2 || '').trim();
+    const ratio = Math.floor(Number(editModal.r_unit_2_ratio) || 0);
+    if (sUnit2) {
+      if (sUnit2 === sUnit) return alert('보조 지급단위는 기본 단위와 달라야 합니다.');
+      if (ratio < 1) return alert('보조 단위 환산은 1 이상이어야 합니다. (예: 1박스 = 500장)');
+    }
     const canEditStock = Boolean(editModal.isNew || editModal.canEditStock || isLv1);
     const payload = {
       ...(editModal.isNew ? {} : { id: editModal.id.trim() }),
@@ -380,7 +397,9 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
               String(ownerDeptUnits.find((u: any) => u.unit_name === n)?.id || '').trim()
             )
             .filter(Boolean),
-      s_unit: editModal.r_unit,
+      s_unit: sUnit,
+      s_unit_2: sUnit2,
+      s_unit_2_ratio: sUnit2 ? ratio : 0,
       image_url: editModal.image_url || '',
       note: editModal.note || '',
       publish_note: editModal.publish_note || '',
@@ -746,7 +765,9 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
               ) : (
                 filteredItems.map((item, idx) => {
                   const ext = item.description ? JSON.parse(item.description) : {};
-                  const rUnit = ext.s_unit || ext.r_unit || 'EA';
+                  const issueUnits = getSupplyIssueUnits(ext);
+                  const baseUnit = issueUnits.s_unit;
+                  const unitsLabel = formatSupplyIssueUnitsLabel(ext);
                   const note = ext.note || '-';
                   const safeStock = Number(item.alert_qty) || 0;
                   const currentStock = Number(item.current_stock || 0);
@@ -807,11 +828,11 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
                         }`}
                       >
                         {formatNum(currentStock)}
-                        <span className="text-[11px] text-slate-400 font-medium ml-0.5">{rUnit}</span>
+                        <span className="text-[11px] text-slate-400 font-medium ml-0.5">{baseUnit}</span>
                       </td>
                       <td className="px-2 text-center font-mono text-slate-500 tabular-nums whitespace-nowrap bg-blue-50/20">
                         {safeStock}
-                        <span className="text-[11px] text-slate-400 font-medium ml-0.5">{rUnit}</span>
+                        <span className="text-[11px] text-slate-400 font-medium ml-0.5">{baseUnit}</span>
                       </td>
                       <td className="px-2 text-center bg-blue-50/20">
                         <span
@@ -829,8 +850,13 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
                       <td className="px-2 text-left truncate text-slate-700 bg-blue-50/20" title={note}>
                         {note}
                       </td>
-                      <td className="px-2 text-center text-amber-600 whitespace-nowrap border-l border-slate-200 bg-amber-50/20">
-                        {rUnit}
+                      <td
+                        className="px-2 text-center text-amber-600 border-l border-slate-200 bg-amber-50/20"
+                        title={unitsLabel}
+                      >
+                        <span className="inline-block max-w-full truncate text-[10px] font-bold leading-tight">
+                          {unitsLabel}
+                        </span>
                       </td>
                       <td className="px-2 text-center bg-amber-50/20">
                         <button
@@ -862,7 +888,7 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
                                 qty: '',
                                 p_unit: lastPUnit,
                                 link_qty: lastLinkQty,
-                                s_unit: rUnit,
+                                s_unit: baseUnit,
                                 stock_in_date: getKSTDateString(),
                               });
                             }}
@@ -1093,16 +1119,109 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
                   </p>
                 </div>
      
-                <div className="bg-rose-50 p-3 rounded-xl border border-rose-200">
-                  <label className="text-[10px] font-black text-rose-700 uppercase tracking-widest block mb-1.5">사용자에게 지급단위 설정</label>
-                  {unitOptions.length > 0 ? (
-                    <select required value={editModal.r_unit} onChange={(e) => setEditModal({...editModal, r_unit: e.target.value})} className="w-full p-2.5 bg-white border border-rose-300 rounded-lg text-[11px] font-black text-slate-700 outline-none focus:border-rose-500 shadow-sm">
-                      {unitOptions.map((opt:any) => <option key={opt.id} value={opt.label}>{opt.label}</option>)}
-                    </select>
-                  ) : (
-                    <input type="text" required value={editModal.r_unit} onChange={(e) => setEditModal({...editModal, r_unit: e.target.value})} className="w-full p-2.5 bg-white border border-rose-300 rounded-lg text-[11px] font-black text-slate-900 outline-none shadow-sm" placeholder="예: EA, 병, 장" />
-                  )}
-                  <p className="text-[9px] text-rose-600/90 font-bold mt-1.5">현재고·알람·사용자 신청은 모두 이 단위 기준입니다. 입고단위는 입고 시 입력합니다.</p>
+                <div className="bg-rose-50 p-3 rounded-xl border border-rose-200 space-y-2.5">
+                  <label className="text-[10px] font-black text-rose-700 uppercase tracking-widest block">
+                    사용자에게 지급단위 설정
+                    <span className="ml-1.5 normal-case tracking-normal text-rose-500/90 font-bold">
+                      (최대 2개)
+                    </span>
+                  </label>
+                  <div>
+                    <p className="text-[10px] font-bold text-rose-600 mb-1">
+                      ① 기본 단위 <span className="text-rose-400 font-medium">(재고·알람 기준)</span>
+                    </p>
+                    {unitOptions.length > 0 ? (
+                      <select
+                        required
+                        value={editModal.r_unit}
+                        onChange={(e) => setEditModal({ ...editModal, r_unit: e.target.value })}
+                        className="w-full p-2.5 bg-white border border-rose-300 rounded-lg text-[11px] font-black text-slate-700 outline-none focus:border-rose-500 shadow-sm"
+                      >
+                        {unitOptions.map((opt: any) => (
+                          <option key={opt.id} value={opt.label}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        required
+                        value={editModal.r_unit}
+                        onChange={(e) => setEditModal({ ...editModal, r_unit: e.target.value })}
+                        className="w-full p-2.5 bg-white border border-rose-300 rounded-lg text-[11px] font-black text-slate-900 outline-none shadow-sm"
+                        placeholder="예: 장, EA"
+                      />
+                    )}
+                  </div>
+                  <div className="pt-1 border-t border-rose-200/80">
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <p className="text-[10px] font-bold text-rose-600">
+                        ② 보조 단위 <span className="text-rose-400 font-medium">(선택 · 예: 박스)</span>
+                      </p>
+                      {editModal.r_unit_2 ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditModal({ ...editModal, r_unit_2: '', r_unit_2_ratio: '1' })
+                          }
+                          className="text-[10px] font-bold text-slate-500 hover:text-rose-600 underline underline-offset-2"
+                        >
+                          보조 단위 제거
+                        </button>
+                      ) : null}
+                    </div>
+                    <div className="grid grid-cols-[1fr_auto_minmax(4.5rem,5.5rem)_auto] gap-1.5 items-center">
+                      {unitOptions.length > 0 ? (
+                        <select
+                          value={editModal.r_unit_2 || ''}
+                          onChange={(e) =>
+                            setEditModal({ ...editModal, r_unit_2: e.target.value })
+                          }
+                          className="w-full min-w-0 p-2 bg-white border border-rose-300 rounded-lg text-[11px] font-black text-slate-700 outline-none focus:border-rose-500 shadow-sm"
+                        >
+                          <option value="">없음</option>
+                          {unitOptions
+                            .filter((opt: any) => opt.label !== editModal.r_unit)
+                            .map((opt: any) => (
+                              <option key={opt.id} value={opt.label}>
+                                {opt.label}
+                              </option>
+                            ))}
+                        </select>
+                      ) : (
+                        <input
+                          type="text"
+                          value={editModal.r_unit_2 || ''}
+                          onChange={(e) =>
+                            setEditModal({ ...editModal, r_unit_2: e.target.value })
+                          }
+                          className="w-full min-w-0 p-2 bg-white border border-rose-300 rounded-lg text-[11px] font-black text-slate-900 outline-none shadow-sm"
+                          placeholder="예: 박스"
+                        />
+                      )}
+                      <span className="text-[10px] font-bold text-rose-500 whitespace-nowrap">
+                        1{editModal.r_unit_2 || '보조'}=
+                      </span>
+                      <input
+                        type="number"
+                        min={1}
+                        disabled={!editModal.r_unit_2}
+                        value={editModal.r_unit_2_ratio || '1'}
+                        onChange={(e) =>
+                          setEditModal({ ...editModal, r_unit_2_ratio: e.target.value })
+                        }
+                        className="w-full p-2 bg-white border border-rose-300 rounded-lg text-[11px] font-black text-slate-800 outline-none text-right disabled:bg-slate-100 disabled:text-slate-400"
+                      />
+                      <span className="text-[10px] font-bold text-rose-600 whitespace-nowrap truncate max-w-[3.5rem]">
+                        {editModal.r_unit || '기본'}
+                      </span>
+                    </div>
+                  </div>
+                  <p className="text-[9px] text-rose-600/90 font-bold leading-tight">
+                    현재고·알람은 ①기본 단위 기준입니다. 신청 시 ②보조 단위를 고르면 환산해 재고에서
+                    차감합니다. 입고단위는 입고 시 입력합니다.
+                  </p>
                 </div>
      
                 <div className="grid grid-cols-2 gap-4">

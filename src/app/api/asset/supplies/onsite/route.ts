@@ -203,6 +203,7 @@ export async function POST(req: Request) {
     const itemId = String(body.item_id || body.itemId || '').trim();
     const qty = Number(body.qty);
     const note = String(body.note || '').trim();
+    const issueUnitRaw = String(body.issue_unit || body.issueUnit || '').trim();
 
     if (!unitId) return NextResponse.json({ error: '부서를 선택해 주세요.' }, { status: 400 });
     if (!userId) return NextResponse.json({ error: '신청자를 선택해 주세요.' }, { status: 400 });
@@ -237,25 +238,44 @@ export async function POST(req: Request) {
         { status: 403 }
       );
     }
-    if (existingItem.current_stock < qty) {
+
+    const { getSupplyIssueUnits, toBaseIssueQty, encodeSupplyRequestNote } = await import(
+      '@/utils/supplyIssueUnits'
+    );
+    const issueUnits = getSupplyIssueUnits(existingItem.description);
+    const issueUnit = issueUnitRaw || issueUnits.s_unit;
+    const converted = toBaseIssueQty(existingItem.description, issueUnit, qty);
+    if (converted.error) {
+      return NextResponse.json({ error: converted.error }, { status: 400 });
+    }
+    const baseQty = converted.baseQty;
+    if (existingItem.current_stock < baseQty) {
       return NextResponse.json(
-        { error: `재고가 부족합니다. (현재고 ${existingItem.current_stock})` },
+        {
+          error: `재고가 부족합니다. (현재고 ${existingItem.current_stock}${issueUnits.s_unit} · 신청 ${baseQty}${issueUnits.s_unit})`,
+        },
         { status: 400 }
       );
     }
 
     const actualDeptName = member.unit?.unit_name || '소속 부서 없음';
     const memberUnitId = member.unit_id || member.unit?.id || null;
+    const storedNote = encodeSupplyRequestNote({
+      u: issueUnit,
+      q: qty,
+      bq: baseQty,
+      n: note,
+    });
     try {
       const result = await prisma.$transaction(async (tx) => {
         const updated = await tx.supplyItem.updateMany({
           where: {
             id: itemId,
-            current_stock: { gte: qty },
+            current_stock: { gte: baseQty },
             is_active: true,
             is_published: true,
           },
-          data: { current_stock: { decrement: qty } },
+          data: { current_stock: { decrement: baseQty } },
         });
         if (updated.count === 0) {
           throw new Error('STOCK_INSUFFICIENT');
@@ -264,13 +284,13 @@ export async function POST(req: Request) {
         return tx.supplyRequest.create({
           data: {
             item_id: itemId,
-            qty,
+            qty: baseQty,
             user_email: member.email,
             user_name: member.name,
             dept_name: actualDeptName,
             unit_id: memberUnitId,
             status: 'PENDING',
-            note: note || null,
+            note: storedNote || null,
           },
         });
       });
