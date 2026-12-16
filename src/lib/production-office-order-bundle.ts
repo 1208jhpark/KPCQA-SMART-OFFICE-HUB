@@ -411,10 +411,17 @@ function triggerBlobDownload(blob: Blob, filename: string) {
   a.href = url;
   a.download = filename;
   a.rel = 'noopener noreferrer';
+  a.style.display = 'none';
   document.body.appendChild(a);
   a.click();
   a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+  window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+function triggerArrayDownload(data: ArrayBuffer, filename: string, mime: string) {
+  const bytes = new Uint8Array(data.byteLength);
+  bytes.set(new Uint8Array(data));
+  triggerBlobDownload(new Blob([bytes], { type: mime }), filename);
 }
 
 function quoteFileApiUrl(att: SuppliesQuoteAttachment): string | null {
@@ -791,28 +798,56 @@ function paintOriginalSheet(dest: ExcelWorkbook, src: XLSX.WorkSheet, name: stri
   }
 }
 
-/** 취합 발주서 1탭만 — 인원별 취합·이름별 원본 탭은 민감정보로 제외 */
+function writePlainXlsxBuffer(items: QuoteItem[], sheetName: string): ArrayBuffer {
+  const ws = buildPlainOrderSheet(items);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, sheetName.slice(0, 31) || '발주서');
+  const out = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
+  if (out instanceof ArrayBuffer) return out;
+  if (out instanceof Uint8Array) return toArrayBuffer(out);
+  return toArrayBuffer(Uint8Array.from(out as number[]));
+}
+
+/** 취합 발주서 1탭만 — 원본 견적 있으면 서식 유지, 없으면 품목 라인으로 단순 엑셀 */
 async function mergeExcels(
   files: LoadedFile[],
   deptName: string
 ): Promise<{ buffer: ArrayBuffer; aggregated: boolean }> {
-  const ExcelJS = (await import('exceljs')).default;
-  const dest = new ExcelJS.Workbook();
-  dest.creator = 'KPCQA WISE';
-  const used = new Set<string>();
-
   const mergedItems = mergeQuoteItems(collectQuoteItems(files));
-  const orderWs = buildDeptOrderSheet(files, mergedItems);
-  if (orderWs) {
-    paintOriginalSheet(dest, orderWs, excelSheetName(deptTabName(deptName, '발주서'), used));
+  if (mergedItems.length === 0) {
+    throw new Error('취합할 견적 품목이 없습니다.');
   }
 
-  if (dest.worksheets.length === 0) {
-    throw new Error('취합 발주서 시트를 만들지 못했습니다. 견적서 엑셀 형식을 확인해 주세요.');
+  const used = new Set<string>();
+  const sheetName = excelSheetName(deptTabName(deptName, '발주서'), used);
+  const hasTemplateBytes = files.some((f) => f.bytes && f.bytes.byteLength >= 8);
+
+  // 원본 드림디포 엑셀이 있을 때만 ExcelJS로 서식 복사 (실패 시 단순 시트로 폴백)
+  if (hasTemplateBytes) {
+    try {
+      const ExcelJSMod = await import('exceljs');
+      const ExcelJS = (ExcelJSMod as { default?: typeof ExcelJSMod }).default ?? ExcelJSMod;
+      const WorkbookCtor = (ExcelJS as { Workbook?: new () => import('exceljs').Workbook })
+        .Workbook;
+      if (WorkbookCtor) {
+        const dest = new WorkbookCtor();
+        dest.creator = 'KPCQA WISE';
+        const orderWs = buildDeptOrderSheet(files, mergedItems);
+        if (orderWs) {
+          paintOriginalSheet(dest, orderWs, sheetName);
+        }
+        if (dest.worksheets.length > 0) {
+          const written = (await dest.xlsx.writeBuffer()) as ArrayBuffer | Uint8Array;
+          return { buffer: toArrayBuffer(written), aggregated: true };
+        }
+      }
+    } catch (err) {
+      console.error('[office-order-bundle] template excel paint failed, plain fallback', err);
+    }
   }
-  const written = (await dest.xlsx.writeBuffer()) as ArrayBuffer | Uint8Array;
+
   return {
-    buffer: toArrayBuffer(written),
+    buffer: writePlainXlsxBuffer(mergedItems, sheetName),
     aggregated: true,
   };
 }
@@ -853,22 +888,17 @@ export async function downloadOfficeOrderFileBundle(
   // PDF 신청 UI는 숨김 — 레거시 첨부가 있을 때만 합본 생성(안내 문구는 호출측에서 생략 가능)
   if (pdfs.length > 0) {
     const bytes = await mergePdfs(pdfs);
-    const pdfBytes = new Uint8Array(bytes);
-    triggerBlobDownload(
-      new Blob([pdfBytes], { type: 'application/pdf' }),
-      `${baseName}_합본.pdf`
-    );
+    triggerArrayDownload(toArrayBuffer(bytes), `${baseName}_합본.pdf`, 'application/pdf');
   }
 
   let aggregated = false;
   if (excels.length > 0) {
     const merged = await mergeExcels(excels, departmentName(items));
     aggregated = merged.aggregated;
-    triggerBlobDownload(
-      new Blob([new Uint8Array(merged.buffer)], {
-        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      }),
-      `${baseName}_취합.xlsx`
+    triggerArrayDownload(
+      merged.buffer,
+      `${baseName}_취합.xlsx`,
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
     );
   }
 
