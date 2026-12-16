@@ -825,21 +825,16 @@ async function mergeExcels(
   // 원본 드림디포 엑셀이 있을 때만 ExcelJS로 서식 복사 (실패 시 단순 시트로 폴백)
   if (hasTemplateBytes) {
     try {
-      const ExcelJSMod = await import('exceljs');
-      const ExcelJS = (ExcelJSMod as { default?: typeof ExcelJSMod }).default ?? ExcelJSMod;
-      const WorkbookCtor = (ExcelJS as { Workbook?: new () => import('exceljs').Workbook })
-        .Workbook;
-      if (WorkbookCtor) {
-        const dest = new WorkbookCtor();
-        dest.creator = 'KPCQA WISE';
-        const orderWs = buildDeptOrderSheet(files, mergedItems);
-        if (orderWs) {
-          paintOriginalSheet(dest, orderWs, sheetName);
-        }
-        if (dest.worksheets.length > 0) {
-          const written = (await dest.xlsx.writeBuffer()) as ArrayBuffer | Uint8Array;
-          return { buffer: toArrayBuffer(written), aggregated: true };
-        }
+      const ExcelJS = (await import('exceljs')).default;
+      const dest = new ExcelJS.Workbook();
+      dest.creator = 'KPCQA WISE';
+      const orderWs = buildDeptOrderSheet(files, mergedItems);
+      if (orderWs) {
+        paintOriginalSheet(dest, orderWs, sheetName);
+      }
+      if (dest.worksheets.length > 0) {
+        const written = (await dest.xlsx.writeBuffer()) as ArrayBuffer | Uint8Array;
+        return { buffer: toArrayBuffer(written), aggregated: true };
       }
     } catch (err) {
       console.error('[office-order-bundle] template excel paint failed, plain fallback', err);
