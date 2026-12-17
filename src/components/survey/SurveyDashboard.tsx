@@ -15,6 +15,10 @@ export default function SurveyDashboard() {
     general: '📊',
     delivery: '📦',
   });
+  const [panelVisible, setPanelVisible] = useState({
+    general: true,
+    delivery: true,
+  });
 
   useEffect(() => {
     const syncData = async () => {
@@ -35,15 +39,37 @@ export default function SurveyDashboard() {
         const deliverySurveys = deliverySurveyRes && deliverySurveyRes.ok ? await deliverySurveyRes.json() : [];
         const menus = menuRes && menuRes.ok ? await menuRes.json() : [];
 
+        const menuByPath = (path: string) => {
+          if (!Array.isArray(menus)) return null;
+          const want = String(path || '').trim().replace(/\/$/, '') || '/';
+          return (
+            menus.find((m: any) => {
+              const p = String(m?.path || '').trim().replace(/\/$/, '') || '/';
+              return p === want;
+            }) || null
+          );
+        };
         const iconOf = (path: string, fallback: string) => {
-          if (!Array.isArray(menus)) return fallback;
-          const hit = menus.find((m: any) => String(m?.path || '').trim() === path);
-          const icon = String(hit?.icon || '').trim();
+          const icon = String(menuByPath(path)?.icon || '').trim();
           return icon || fallback;
+        };
+        // admin/interface 숨기기(is_visible=false)면 L2 카드·현황판 진입 패널을 같이 숨김
+        const isPathVisible = (path: string) => {
+          const hit = menuByPath(path);
+          if (!hit) return true;
+          return hit.is_visible !== false;
         };
         setIcons({
           general: iconOf('/survey/general', '📊'),
           delivery: iconOf('/survey/delivery', '📦'),
+        });
+        setPanelVisible({
+          general:
+            isPathVisible('/survey/general') &&
+            isPathVisible('/survey/general/dashboard'),
+          delivery:
+            isPathVisible('/survey/delivery') &&
+            isPathVisible('/survey/delivery/dashboard'),
         });
 
         if (!currentUser) {
@@ -184,31 +210,37 @@ export default function SurveyDashboard() {
 
       {/* 메인 허브 패널 영역 */}
       <div className="max-w-6xl mx-auto px-6 -mt-16 space-y-6 relative z-10">
+        {!panelVisible.general && !panelVisible.delivery ? (
+          <div className="bg-white rounded-[2rem] p-10 shadow-sm border border-slate-200 text-center text-sm text-slate-500">
+            표시할 설문·배송 패널이 없습니다. admin/interface에서 메뉴 숨김을 확인해 주세요.
+          </div>
+        ) : null}
 
-        {/* 일반 설문 와이드 패널 */}
-        <WideHubPanel
-          title="전사 일반·익명 설문"
-          titleEn="SURVEY & OPINION"
-          desc="사내 의견 수렴 및 주요 설문을 관리하고 실시간 참여 현황을 모니터링합니다."
-          icon={icons.general}
-          theme="indigo"
-          stats={stats.general}
-          statsLabel="참여 대기"
-          link="/survey/general/dashboard"
-        />
+        {panelVisible.general ? (
+          <WideHubPanel
+            title="전사 일반·익명 설문"
+            titleEn="SURVEY & OPINION"
+            desc="사내 의견 수렴 및 주요 설문을 관리하고 실시간 참여 현황을 모니터링합니다."
+            icon={icons.general}
+            theme="indigo"
+            stats={stats.general}
+            statsLabel="참여 대기"
+            link="/survey/general/dashboard"
+          />
+        ) : null}
 
-        {/* 배달/신청 와이드 패널 */}
-        <WideHubPanel
-          title="임직원 복지 배송 신청"
-          titleEn="DELIVERY REQUEST"
-          desc="꽃배달 등 상시 복지 신청과 명절 선물 배송지 조사를 통합 취합·관리합니다."
-          icon={icons.delivery}
-          theme="teal"
-          stats={stats.delivery}
-          statsLabel="신청 대기"
-          link="/survey/delivery/dashboard"
-        />
-
+        {panelVisible.delivery ? (
+          <WideHubPanel
+            title="임직원 복지 배송 신청"
+            titleEn="DELIVERY REQUEST"
+            desc="꽃배달 등 상시 복지 신청과 명절 선물 배송지 조사를 통합 취합·관리합니다."
+            icon={icons.delivery}
+            theme="teal"
+            stats={stats.delivery}
+            statsLabel="신청 대기"
+            link="/survey/delivery/dashboard"
+          />
+        ) : null}
       </div>
     </div>
   );
