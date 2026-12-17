@@ -14,6 +14,7 @@ import {
   supplyRequestStatusLabelDept,
 } from '@/utils/supplyRequestStatus';
 import { getKSTDateString, getKSTNowYearMonth, getKSTYearMonth, formatKSTDateTime } from '@/utils/dateUtils';
+import { getSupplyIssueUnits, parseSupplyRequestNote } from '@/utils/supplyIssueUnits';
 import LoadingState from '@/components/common/LoadingState';
 import WindowedPagination from '@/components/common/WindowedPagination';
 
@@ -476,11 +477,10 @@ function DeptContent() {
     const target = selectedIds.size > 0 ? filteredRequests.filter(r => selectedIds.has(r.id)) : filteredRequests;
     if (target.length === 0) return alert('다운로드할 데이터가 없습니다.');
     const exportData = target.map((r, idx) => {
-      let sUnit = '';
-      try {
-        const itemExt = r.item?.description ? JSON.parse(r.item.description) : {};
-        sUnit = asPlainLabel(itemExt.r_unit || itemExt.s_unit) || '';
-      } catch (e) {}
+      const noteMeta = parseSupplyRequestNote(r.note);
+      const issueUnits = getSupplyIssueUnits(r.item?.description);
+      const sUnit = noteMeta.displayUnit || issueUnits.s_unit || '';
+      const displayQty = noteMeta.displayQty ?? (Number(r.qty) || 0);
 
       const itemName = r.item_name || r.item?.name || '';
       return {
@@ -489,8 +489,8 @@ function DeptContent() {
         '소속조직': requestDeptLabel(r),
         '신청자': r.user_name || '',
         '물품명': itemName,
-        '신청수량': sUnit ? `${r.qty} ${sUnit}` : r.qty,
-        '사용자 의견': r.note || '',
+        '신청수량': sUnit ? `${displayQty} ${sUnit}` : displayQty,
+        '사용자 의견': noteMeta.userNote || '',
         '취소사유': r.admin_opinion || '',
         '처리자': r.admin_name || '',
         '처리일시': r.processedAt ? formatDateTime(r.processedAt) : '',
@@ -1162,11 +1162,10 @@ function DeptContent() {
                         String(req.user_email || '').trim().toLowerCase() ===
                           String(currentUser.email || '').trim().toLowerCase()
                     );
-                    let sUnit = '';
-                    try {
-                      const itemExt = req.item?.description ? JSON.parse(req.item.description) : {};
-                      sUnit = asPlainLabel(itemExt.r_unit || itemExt.s_unit) || '';
-                    } catch (e) {}
+                    const noteMeta = parseSupplyRequestNote(req.note);
+                    const issueUnits = getSupplyIssueUnits(req.item?.description);
+                    const sUnit = noteMeta.displayUnit || issueUnits.s_unit || '';
+                    const displayQty = noteMeta.displayQty ?? (Number(req.qty) || 0);
 
                     const itemName = req.item_name || req.item?.name || '';
                     const rowNo = filteredRequests.length - ((currentPage - 1) * itemsPerPage + i);
@@ -1198,11 +1197,11 @@ function DeptContent() {
                         </td>
                         <td className={`px-2 text-left font-medium truncate min-w-0 ${isRejected ? '' : 'text-[#333333]'}`} title={itemName}>{itemName}</td>
                         <td className={`px-2 text-center whitespace-nowrap tabular-nums font-medium ${isRejected ? '' : 'text-[#333333]'}`}>
-                          {req.qty}
+                          {displayQty}
                           {sUnit && <span className={`text-[11px] font-medium ml-0.5 ${isRejected ? '' : 'text-slate-500'}`}>{sUnit}</span>}
                         </td>
-                        <td className={`px-2 text-left font-normal truncate ${isRejected ? '' : 'text-[#333333]'}`} title={req.note || ''}>
-                          {req.note || '-'}
+                        <td className={`px-2 text-left font-normal truncate ${isRejected ? '' : 'text-[#333333]'}`} title={noteMeta.userNote || ''}>
+                          {noteMeta.userNote || '-'}
                         </td>
                         <td className="px-2 text-left min-w-0 border-l border-slate-200">
                           {!isPending ? (
