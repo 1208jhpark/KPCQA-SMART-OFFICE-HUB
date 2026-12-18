@@ -3,6 +3,7 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { getKSTDateString, getKSTDaysUntil } from '@/utils/dateUtils';
 import LoadingState from '@/components/common/LoadingState';
+import { assetMatchesIdentity, toItIdentity } from '@/utils/itUserIdentity';
 import { writeItPersonalExcelBuffer } from '@/lib/it-personal-excel';
 import {
   buildInfoCorrectionPending,
@@ -438,9 +439,11 @@ export default function PersonalModule() {
       }
 
       let user: any = null;
+      let identity: ReturnType<typeof toItIdentity> = null;
       if (meRes && meRes.ok) {
         const userData = await meRes.json();
         user = { name: userData.name || '알수없음', dept: userData.unit?.unit_name || '소속 미정', email: userData.email };
+        identity = toItIdentity(userData);
         setCurrentUser(user);
       }
 
@@ -454,7 +457,8 @@ export default function PersonalModule() {
 
       if (assetRes && assetRes.ok) {
         const allAssets = await assetRes.json();
-        if (user) setAssets(allAssets.filter((a: any) => a.user === user.name));
+        // 마스터 권한이면 서버가 전사 목록을 주므로 이름이 아닌 user_id/email로 본인 자산만
+        if (identity) setAssets(allAssets.filter((a: any) => assetMatchesIdentity(a, identity)));
         else setAssets([]);
       }
     } catch (e) { console.error("Data Sync Failed", e); } 
