@@ -412,20 +412,27 @@ export default function BusinessCardMyPage({
     }
 
     const dutyRaw = String(me.duty || '').trim();
-    const dutyMatch =
-      dutyList.find((d) => d.label === dutyRaw) ||
-      dutyList.find((d) => String(d.value || '') === String(me.duty_en || '').trim());
+    const dutyEnRaw = String(me.duty_en || '').trim();
+    // '팀원'은 명함 직책이 아님 → 직책 없음으로 보고 직급 사용
+    const isMemberDuty =
+      dutyRaw === '팀원' || String(me.duty_code || '').trim().toUpperCase() === 'DUTY_MEMBER';
+    const dutyMatch = isMemberDuty
+      ? undefined
+      : dutyList.find((d) => d.label === dutyRaw && d.label !== '팀원') ||
+        (dutyEnRaw
+          ? dutyList.find((d) => String(d.value || '') === dutyEnRaw && d.label !== '팀원')
+          : undefined);
     const gradeRaw = String(me.grade || '').trim();
+    const gradeEnRaw = String(me.grade_en || '').trim();
     const gradeMatch =
       gradeList.find((g) => g.label === gradeRaw) ||
-      gradeList.find((g) => String(g.value || '') === String(me.grade_en || '').trim());
+      (gradeEnRaw ? gradeList.find((g) => String(g.value || '') === gradeEnRaw) : undefined);
 
-    // User 계정정보 우선 (옵션은 라벨 정규화·드롭다운용)
-    const dutyName = dutyRaw || dutyMatch?.label || '';
-    const dutyEn = String(me.duty_en || '').trim() || dutyMatch?.value || '';
-    const gradeName = gradeRaw || gradeMatch?.label || '';
-    const gradeEn = String(me.grade_en || '').trim() || gradeMatch?.value || '';
-    // 직책 우선, 없으면 직급
+    // 직책 목록과 일치하면 직책, 아니면(팀원·미지정) 직급
+    const dutyName = dutyMatch?.label || '';
+    const dutyEn = dutyMatch ? dutyEnRaw || dutyMatch.value || '' : '';
+    const gradeName = gradeMatch?.label || gradeRaw;
+    const gradeEn = gradeEnRaw || gradeMatch?.value || '';
     const useDuty = !!dutyName;
 
     // User.extension → 명함 내선(phone)
