@@ -312,7 +312,7 @@ export default function ParkingMasterMonitoringModule() {
     setConfirmDraft({
       unitId,
       unitName,
-      checkoutByName: String(item.applicantName || '').trim(),
+      checkoutByName: String(item.checkoutByName || item.applicantName || '').trim(),
       category: normalizeParkingCategory(item.category),
       quantity: String(item.quantity ?? 1),
     });

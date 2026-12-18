@@ -8,6 +8,12 @@ import { stripBusinessCardEnPlus } from '@/lib/businesscard-phone';
 export const dynamic = 'force-dynamic';
 
 const MENU_PATH = '/asset/businesscard/my-page';
+/** /asset/businesscard/dept 창구 신청 — my-page와 분리 */
+const DEPT_APPLICANT_TYPE = '부서';
+
+function isDeptRequest(row: { applicantType?: string | null }) {
+  return String(row.applicantType || '').trim() === DEPT_APPLICANT_TYPE;
+}
 
 const WRITABLE_FIELDS = [
   'userName',
@@ -180,7 +186,10 @@ export async function GET() {
     }
 
     const myRequests = await prisma.businessCardRequest.findMany({
-      where: { userEmail: { equals: emailRaw, mode: 'insensitive' } },
+      where: {
+        userEmail: { equals: emailRaw, mode: 'insensitive' },
+        applicantType: { not: DEPT_APPLICANT_TYPE },
+      },
       orderBy: { createdAt: 'desc' },
       select: {
         id: true,
@@ -337,7 +346,7 @@ export async function POST(req: Request) {
       if (!existing) {
         return NextResponse.json({ message: '신청 내역을 찾을 수 없습니다.' }, { status: 404 });
       }
-      if (sessionEmail({ email: existing.userEmail }) !== emailKey) {
+      if (sessionEmail({ email: existing.userEmail }) !== emailKey || isDeptRequest(existing)) {
         return NextResponse.json({ message: '본인 신청만 수정할 수 있습니다.' }, { status: 403 });
       }
       if (!canSelfCancel(existing.adminStatus)) {
@@ -401,7 +410,7 @@ export async function DELETE(req: Request) {
     if (!existing) {
       return NextResponse.json({ message: '신청 내역을 찾을 수 없습니다.' }, { status: 404 });
     }
-    if (sessionEmail({ email: existing.userEmail }) !== emailKey) {
+    if (sessionEmail({ email: existing.userEmail }) !== emailKey || isDeptRequest(existing)) {
       return NextResponse.json({ message: '본인 신청만 취소할 수 있습니다.' }, { status: 403 });
     }
     if (!canSelfCancel(existing.adminStatus)) {
@@ -434,7 +443,7 @@ export async function PUT(req: Request) {
     if (!existing) {
       return NextResponse.json({ message: '신청 내역을 찾을 수 없습니다.' }, { status: 404 });
     }
-    if (sessionEmail({ email: existing.userEmail }) !== emailKey) {
+    if (sessionEmail({ email: existing.userEmail }) !== emailKey || isDeptRequest(existing)) {
       return NextResponse.json({ message: '본인 신청만 수정할 수 있습니다.' }, { status: 403 });
     }
     if (!canSelfCancel(existing.adminStatus)) {
