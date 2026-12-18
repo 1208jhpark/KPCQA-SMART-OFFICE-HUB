@@ -1222,13 +1222,17 @@ export default function BusinessCardMyPage({
       alert('⚠️ 명함 시안을 선택해 주세요.');
       return;
     }
-    if (!String(form.receiverName || '').trim() || !String(form.receiverPhone || '').trim()) {
+    if (
+      isDept &&
+      (!String(form.receiverName || '').trim() || !String(form.receiverPhone || '').trim())
+    ) {
       alert('⚠️ 수령인 성명과 연락처를 입력해 주세요.');
       return;
     }
     if (
-      !String(form.shippingZipCode || '').trim() ||
-      !String(form.shippingAddressRoad || '').trim()
+      isDept &&
+      (!String(form.shippingZipCode || '').trim() ||
+        !String(form.shippingAddressRoad || '').trim())
     ) {
       alert('⚠️ 배송지를 전사 공통주소 또는 신규 검색으로 입력해 주세요.');
       return;
@@ -1268,13 +1272,15 @@ export default function BusinessCardMyPage({
       emailExtra: form.emailExtra || '',
       emailExtraEn: form.emailExtraEn || form.emailExtra || '',
       quantity: form.quantity,
-      receiverName: form.receiverName || '',
-      receiverPhone: form.receiverPhone || '',
-      shippingZipCode: form.shippingZipCode || '',
-      shippingAddressRoad: form.shippingAddressRoad || '',
-      shippingAddressDetail: form.shippingAddressDetail || '',
       ...(isDept
-        ? { designType: form.designType || BUSINESS_CARD_DEPT_DESIGN_DEFAULT }
+        ? {
+            receiverName: form.receiverName || '',
+            receiverPhone: form.receiverPhone || '',
+            shippingZipCode: form.shippingZipCode || '',
+            shippingAddressRoad: form.shippingAddressRoad || '',
+            shippingAddressDetail: form.shippingAddressDetail || '',
+            designType: form.designType || BUSINESS_CARD_DEPT_DESIGN_DEFAULT,
+          }
         : {}),
     };
 
@@ -2478,8 +2484,9 @@ export default function BusinessCardMyPage({
           </div>
         </div>
 
-        {/* 배송지 (제작물 신청과 동일: 전사공통 + 신규검색) */}
+        {/* 배송지 (제작물 신청과 동일: 전사공통 + 신규검색) — 부서 창구만 */}
         <div className="pt-3 mt-1 border-t-[3px] border-slate-600 space-y-2.5">
+          {isDept ? (
           <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-3 space-y-2.5">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-[10px] font-medium text-slate-600 tracking-widest shrink-0">
@@ -2617,6 +2624,7 @@ export default function BusinessCardMyPage({
               )}
             </div>
           </div>
+          ) : null}
 
           {/* 발주: 수량 + 신청 버튼 반반 */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2 items-stretch">
