@@ -1826,7 +1826,7 @@ export default function DeptInspectionPanel() {
                     }`}
                   >
                     <div className="flex flex-col items-center justify-center gap-0.5 leading-tight">
-                      <span className="whitespace-nowrap">발주서</span>
+                      <span className="whitespace-nowrap">취합·발주서</span>
                     </div>
                   </th>
                   {showGroupwareStep ? (
