@@ -105,9 +105,6 @@ function deptTabName(dept: string, kind: '발주서') {
   return `${base.slice(0, Math.max(1, 31 - suffix.length))}${suffix}`;
 }
 
-const FREE_SHIPPING_MIN = 50000;
-const SHIPPING_FEE = 3000;
-
 function toNumber(v: unknown): number {
   if (typeof v === 'number' && Number.isFinite(v)) return v;
   const n = Number(
@@ -284,11 +281,16 @@ function fillDeptOrderQuoteSheet(ws: XLSX.WorkSheet, items: QuoteItem[]) {
     if (colOf.sum != null) setSheetCell(ws, r, colOf.sum, it.sum);
   });
 
+  const productHeight = ws['!rows']?.[productStart];
+  if (productHeight) {
+    ws['!rows'] = ws['!rows'] || [];
+    for (let i = 1; i < slots; i++) ws['!rows'][productStart + i] = { ...productHeight };
+  }
+
   const productTotal = items.reduce((s, it) => s + it.sum, 0);
-  const shipping = productTotal >= FREE_SHIPPING_MIN ? 0 : SHIPPING_FEE;
-  if (shipIdx >= 0 && colOf.sum != null) setSheetCell(ws, shipIdx, colOf.sum, shipping);
+  // 결제금액 = 순수 품목 합계 (배송료 미포함)
   if (payIdx >= 0 && colOf.sum != null) {
-    setSheetCell(ws, payIdx, colOf.sum, productTotal + shipping);
+    setSheetCell(ws, payIdx, colOf.sum, productTotal);
   }
 }
 
@@ -300,7 +302,11 @@ function issueDateLabel() {
   return y && m && d ? `발행일: ${y}년 ${m}월 ${d}일` : '';
 }
 
-/** 원본 견적 엑셀을 못 읽을 때 — 드림디포 견적서와 같은 칸 구성의 빈 양식 */
+/** 공급받는자·공급자 칸 (0-based 행 3~7, F열 간격 제외) — 원본처럼 칸마다 테두리 */
+const DREAM_DEPOT_PARTY_ROWS = { start: 3, end: 7 };
+const DREAM_DEPOT_GAP_COL = 5;
+
+/** 드림디포 견적서와 같은 칸 구성의 빈 양식 (배송료 줄 없음) */
 function buildDreamDepotTemplateSheet(): XLSX.WorkSheet {
   const ws: XLSX.WorkSheet = {};
   const put = (addr: string, v: string, fill?: string) => {
@@ -334,19 +340,18 @@ function buildDreamDepotTemplateSheet(): XLSX.WorkSheet {
   put('J10', '수량', DREAM_DEPOT_HEADER_FILL);
   put('K10', '합계(원)', DREAM_DEPOT_HEADER_FILL);
   // 11행 = 품목 1칸(부족하면 fillDeptOrderQuoteSheet가 아래로 늘림)
-  put('A12', '배 송 료');
-  put('A13', '결 제 금 액');
+  put('A12', '결 제 금 액');
 
   const r = XLSX.utils.decode_range;
   ws['!merges'] = [
     'A1:K1', 'B4:E4', 'H4:K4', 'B5:C5', 'H5:I5', 'B6:E6', 'H6:K6',
-    'B7:C7', 'H7:I7', 'B8:C8', 'H8:I8', 'C10:H10', 'C11:H11', 'A12:J12', 'A13:J13',
+    'B7:C7', 'H7:I7', 'B8:C8', 'H8:I8', 'C10:H10', 'C11:H11', 'A12:J12',
   ].map(r);
   ws['!cols'] = [6.625, 9.625, 5.625, 6.625, 14.625, 3.625, 6.625, 3.625, 11.625, 6.625, 14.625].map(
     (width) => ({ width })
   );
-  ws['!rows'] = [50.1, 35.1, 24, 33, 33, 33, 33, 33, 15, 30, 21.95, 21.95, 24].map((hpt) => ({ hpt }));
-  ws['!ref'] = 'A1:K13';
+  ws['!rows'] = [50.1, 35.1, 24, 33, 33, 33, 33, 33, 15, 30, 21.95, 24].map((hpt) => ({ hpt }));
+  ws['!ref'] = 'A1:K12';
   return ws;
 }
 
@@ -361,10 +366,8 @@ function buildPlainOrderSheet(items: QuoteItem[]): XLSX.WorkSheet {
     aoa.push([i + 1, it.code, it.name, it.price, it.qty, it.sum]);
   });
   const productTotal = items.reduce((s, it) => s + it.sum, 0);
-  const shipping = productTotal >= FREE_SHIPPING_MIN ? 0 : SHIPPING_FEE;
   aoa.push([]);
-  aoa.push(['', '', '배송료', '', '', shipping]);
-  aoa.push(['', '', '결제금액', '', '', productTotal + shipping]);
+  aoa.push(['', '', '결제금액', '', '', productTotal]);
   const ws = XLSX.utils.aoa_to_sheet(aoa);
   ws['!cols'] = [
     { wch: 6 },
@@ -377,27 +380,9 @@ function buildPlainOrderSheet(items: QuoteItem[]): XLSX.WorkSheet {
   return ws;
 }
 
-function buildDeptOrderSheet(files: LoadedFile[], items: QuoteItem[]): XLSX.WorkSheet | null {
+/** 원본 첨부 서식에 기대지 않고 항상 같은 드림디포 양식 (개발·배포 PC 결과 동일) */
+function buildDeptOrderSheet(items: QuoteItem[]): XLSX.WorkSheet | null {
   if (items.length === 0) return null;
-  for (const file of files) {
-    if (!file.bytes || file.bytes.byteLength < 8) continue;
-    let wb: XLSX.WorkBook;
-    try {
-      wb = XLSX.read(file.bytes, {
-        type: 'array',
-        cellNF: true,
-        cellStyles: true,
-        cellDates: false,
-      });
-    } catch {
-      continue;
-    }
-    const src = pickQuoteSheet(wb);
-    if (!src || findHeaderRowIndex(sheetToAoa(src)) < 0) continue;
-    const ws = JSON.parse(JSON.stringify(src)) as XLSX.WorkSheet;
-    fillDeptOrderQuoteSheet(ws, items);
-    return ws;
-  }
   const ws = buildDreamDepotTemplateSheet();
   fillDeptOrderQuoteSheet(ws, items);
   return ws;
@@ -829,6 +814,12 @@ function paintOriginalSheet(dest: ExcelWorkbook, src: XLSX.WorkSheet, name: stri
     if (text === '거래명세서' || text === '견적서') {
       dCell.font = { name: '맑은 고딕', size: 16, underline: true };
       dCell.alignment = { horizontal: 'center', vertical: 'middle' };
+    } else if (
+      addr.r >= DREAM_DEPOT_PARTY_ROWS.start &&
+      addr.r <= DREAM_DEPOT_PARTY_ROWS.end
+    ) {
+      // 좁은 라벨 칸 — 원본처럼 「사업자번 / 호」 두 줄
+      dCell.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
     } else {
       dCell.alignment = {
         vertical: 'middle',
@@ -850,9 +841,13 @@ function paintOriginalSheet(dest: ExcelWorkbook, src: XLSX.WorkSheet, name: stri
   for (let r = 0; r <= lastR; r++) {
     for (let c = 0; c <= lastC; c++) {
       const m = findMergeAt(merges, r, c);
+      const inPartyBox =
+        r >= DREAM_DEPOT_PARTY_ROWS.start &&
+        r <= DREAM_DEPOT_PARTY_ROWS.end &&
+        c !== DREAM_DEPOT_GAP_COL;
       if (m) {
         destWs.getCell(r + 1, c + 1).border = outerBorder(r, c, m);
-      } else if (headerIdx >= 0 && r >= headerIdx) {
+      } else if ((headerIdx >= 0 && r >= headerIdx) || inPartyBox) {
         destWs.getCell(r + 1, c + 1).border = GRID_BORDER;
       }
     }
@@ -869,11 +864,11 @@ function writePlainXlsxBuffer(items: QuoteItem[], sheetName: string): ArrayBuffe
   return toArrayBuffer(Uint8Array.from(out as number[]));
 }
 
-/** 취합 발주서 1탭만 — 원본 견적 있으면 서식 유지, 없으면 품목 라인으로 단순 엑셀 */
+/** 취합 발주서 1탭만 — 드림디포 견적서 양식 (양식 생성 실패 시에만 단순 엑셀) */
 async function mergeExcels(
   files: LoadedFile[],
   deptName: string
-): Promise<{ buffer: ArrayBuffer; aggregated: boolean }> {
+): Promise<{ buffer: ArrayBuffer; aggregated: boolean; templateError?: string }> {
   const mergedItems = mergeQuoteItems(collectQuoteItems(files));
   if (mergedItems.length === 0) {
     throw new Error('취합할 견적 품목이 없습니다.');
@@ -882,12 +877,16 @@ async function mergeExcels(
   const used = new Set<string>();
   const sheetName = excelSheetName(deptTabName(deptName, '발주서'), used);
 
-  // 원본 드림디포 엑셀이 있으면 그 서식, 없으면 같은 칸 구성의 견적서 양식으로 (실패 시에만 단순 시트)
+  let templateError = '';
   try {
-    const ExcelJS = (await import('exceljs')).default;
+    // 번들 방식에 따라 default가 비어 있을 수 있음 → 모듈 자체로 폴백
+    const mod = (await import('exceljs')) as unknown as {
+      default?: typeof import('exceljs');
+    } & typeof import('exceljs');
+    const ExcelJS = mod.default?.Workbook ? mod.default : mod;
     const dest = new ExcelJS.Workbook();
     dest.creator = 'KPCQA WISE';
-    const orderWs = buildDeptOrderSheet(files, mergedItems);
+    const orderWs = buildDeptOrderSheet(mergedItems);
     if (orderWs) {
       paintOriginalSheet(dest, orderWs, sheetName);
     }
@@ -895,13 +894,16 @@ async function mergeExcels(
       const written = (await dest.xlsx.writeBuffer()) as ArrayBuffer | Uint8Array;
       return { buffer: toArrayBuffer(written), aggregated: true };
     }
-  } catch (err) {
+    templateError = '시트를 만들지 못했습니다.';
+  } catch (err: any) {
     console.error('[office-order-bundle] template excel paint failed, plain fallback', err);
+    templateError = String(err?.message || err || '알 수 없는 오류');
   }
 
   return {
     buffer: writePlainXlsxBuffer(mergedItems, sheetName),
     aggregated: true,
+    templateError,
   };
 }
 
@@ -948,6 +950,9 @@ export async function downloadOfficeOrderFileBundle(
   if (excels.length > 0) {
     const merged = await mergeExcels(excels, departmentName(items));
     aggregated = merged.aggregated;
+    if (merged.templateError) {
+      warnings.push(`견적서 양식 생성 실패(단순 표로 저장): ${merged.templateError}`);
+    }
     triggerArrayDownload(
       merged.buffer,
       `${baseName}_취합.xlsx`,
