@@ -260,7 +260,7 @@ export default function InventoryModule() {
             </p>
           </div>
           <div className="shrink-0 flex items-center gap-2.5 self-center">
-            <p className="max-w-[6.75rem] text-right text-[9px] leading-snug text-blue-100/90 font-medium">
+            <p className="max-w-[8.5rem] text-right text-xs leading-snug text-blue-100/90 font-medium">
               비품 보관 위치에
               <br />
               QR을 부착하여
@@ -352,15 +352,15 @@ export default function InventoryModule() {
                       
                       <div className="mt-auto flex flex-col gap-2 pt-3 border-t border-slate-50">
                         <div className="flex justify-between items-center">
-                          <span className="text-[9px] font-medium text-slate-400">현재고</span>
-                          <span className={`font-mono font-medium text-[11px] leading-none ${isOut ? 'text-slate-400' : 'text-indigo-600'}`}>
-                            {currentStock.toLocaleString()}{rUnit && <span className="font-sans text-[11px] text-slate-500 ml-0.5">{rUnit}</span>}
+                          <span className="text-[10px] font-medium text-slate-400">현재고</span>
+                          <span className={`font-mono font-medium text-[12px] leading-none ${isOut ? 'text-slate-400' : 'text-indigo-600'}`}>
+                            {currentStock.toLocaleString()}{rUnit && <span className="font-sans text-[12px] text-slate-500 ml-0.5">{rUnit}</span>}
                           </span>
                         </div>
                         <button 
                           onClick={() => openPopup(item)} disabled={applyDisabled}
                           title={!canApply ? 'Edit 권한 필요' : isOut ? '품절' : '센터로 지급요청'}
-                          className={`w-full py-1.5 rounded-lg text-[10px] font-medium tracking-wide transition-all shadow-sm ${
+                          className={`w-full py-2 rounded-lg text-[13px] font-medium tracking-wide transition-all shadow-sm ${
                             applyDisabled ? 'bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200' : 'bg-blue-600 text-white hover:bg-blue-700 active:scale-95'
                           }`}
                         >

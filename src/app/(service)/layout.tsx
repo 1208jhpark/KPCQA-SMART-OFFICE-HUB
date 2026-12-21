@@ -392,9 +392,9 @@ export default function ServiceLayout({ children }: { children: React.ReactNode 
                     key={l3.id} 
                     href={href} 
                     onClick={(e) => !l3.is_active && handleInactiveClick(e, l3.name)}
-                    className={`soh-lnb-link flex items-center justify-between p-4 rounded-2xl transition-all ${
+                    className={`soh-lnb-link -mx-6 flex items-center justify-between px-10 py-4 transition-colors ${
                       !l3.is_active ? 'opacity-40 grayscale cursor-not-allowed soh-lnb-inactive' :
-                      isActive ? 'bg-slate-900 text-white shadow-xl translate-x-1 soh-lnb-active' : 'text-slate-400 hover:bg-slate-50 soh-lnb-inactive'
+                      isActive ? 'bg-indigo-50 text-indigo-600 shadow-[inset_3px_0_0_#4f46e5] soh-lnb-active' : 'text-slate-400 hover:bg-slate-50 soh-lnb-inactive'
                     }`}
                   >
                     <div className="flex items-center gap-4">

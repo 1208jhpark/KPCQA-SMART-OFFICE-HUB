@@ -1142,7 +1142,7 @@ function DeptContent() {
                   <th className="h-12 px-2 text-left">부서 / 신청자</th>
                   <th className="h-12 px-2 text-left">물품명</th>
                   <th className="h-12 px-2 text-center whitespace-nowrap">신청수량</th>
-                  <th className="h-12 px-2 text-left">신청자 특이요청 사항</th>
+                  <th className="h-12 px-2 text-left">신청자 요청사항</th>
                   <th className="h-12 px-2 text-left whitespace-nowrap border-l border-slate-200">부서 / 처리자</th>
                   <th className="h-12 px-2 text-center whitespace-nowrap">지급일</th>
                   <th className="h-12 px-2 text-center whitespace-nowrap border-l border-slate-200">상태</th>

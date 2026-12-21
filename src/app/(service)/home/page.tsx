@@ -195,7 +195,7 @@ export default function ServiceHomePage() {
   
       {/* Linked sites — 라인 아래는 상단 헤더와 동일 slate-900 */}
       <footer className="relative z-10 shrink-0 w-full mt-auto pt-16">
-        <div className="w-full bg-slate-900 py-8">
+        <div className="w-full bg-slate-900 py-4">
           <div className="w-full max-w-[1600px] mx-auto px-8 md:px-16">
             <div className="px-2">
               {dynamicSites.length > 0 ? (
