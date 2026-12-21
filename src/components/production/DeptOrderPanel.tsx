@@ -426,24 +426,6 @@ export default function DeptOrderPanel() {
 
   /** 접수대기 → 묶음발주대기(ACCEPTED) 후 취합발주대기판 화면으로 이동 */
   const handleApprove = async (row: ProductionRequestRow) => {
-    const batchCategory =
-      lockedCategory ||
-      (BATCH_CATEGORY_IDS.includes(row.category) ? row.category : 'OFFICE_SUPPLIES');
-      const goBatchLabel =
-        productionLine === 'dept-master'
-          ? '사무용품 취합발주대기판'
-          : batchCategory === 'SIGN' ||
-              batchCategory === 'JEBON' ||
-              batchCategory === 'PRINT'
-            ? `${getCategoryLabel(batchCategory)} 취합발주대기판`
-            : `${getCategoryLabel(batchCategory)} 묶음발주대기`;
-    if (
-      !confirm(
-        `[${row.postNumber}] 묶음발주대기로 보낼까요?\n확인 시 ${goBatchLabel} 화면으로 이동합니다.`
-      )
-    ) {
-      return;
-    }
     setActionBusyId(row.id);
     try {
       const res = await fetch('/api/production/custom/dept-master/order', {
@@ -453,17 +435,12 @@ export default function DeptOrderPanel() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        alert(data.message || '묶음발주대기 이동에 실패했습니다.');
+        alert(data.message || '취합발주서 대기열 이동에 실패했습니다.');
         return;
       }
       setRequests((prev) =>
         prev.map((r) => (r.id === row.id ? { ...r, status: PRODUCTION_STATUS.ACCEPTED } : r))
       );
-      setCurrentPage(1);
-      setActiveCategory(batchCategory);
-      requestAnimationFrame(() => {
-        boardTabsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      });
     } catch {
       alert('서버와 통신할 수 없습니다.');
     } finally {

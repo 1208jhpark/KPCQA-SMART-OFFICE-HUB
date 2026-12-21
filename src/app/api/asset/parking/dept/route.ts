@@ -115,11 +115,11 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: '소속 정보가 없습니다.' }, { status: 400 });
     }
 
-    // 부서 화면은 발급 대기만 — 발급완료·반려·취소는 마스터에서 관리
+    // 부서 화면은 발급 대기·반려만 — 발급완료·취소는 마스터에서 관리
     const rows = await prisma.parkingPermitRequest.findMany({
       where: {
         unitId,
-        status: 'PENDING',
+        status: { in: ['PENDING', 'REJECTED'] },
       },
       orderBy: [{ createdAt: 'desc' }],
       take: 500,
@@ -183,7 +183,7 @@ export async function POST(req: Request) {
     let applicantUserId = loginUserId;
     let applicantName = loginName;
     let applicantEmail = loginEmail;
-    let checkoutByName = '';
+    let checkoutByName = loginName;
 
     if (isParkingAllDayCategory(category)) {
       const drafterId = String(body.applicantUserId || body.drafterUserId || '').trim();
@@ -239,7 +239,7 @@ export async function POST(req: Request) {
   }
 }
 
-/** PATCH — 대기 건 수정 / 본인·부서 취소 */
+/** PATCH — 대기 건 수정 / 반려 건 수정 후 재신청 / 본인·부서 취소 */
 export async function PATCH(req: Request) {
   try {
     const auth = await authorizeParkingDept(true);
@@ -259,11 +259,25 @@ export async function PATCH(req: Request) {
     if (existing.unitId !== unitId) {
       return NextResponse.json({ error: '다른 부서 신청은 수정할 수 없습니다.' }, { status: 403 });
     }
-    if (existing.status !== 'PENDING') {
-      return NextResponse.json({ error: '발급 대기 상태만 변경할 수 있습니다.' }, { status: 400 });
+    const isRejected = existing.status === 'REJECTED';
+    if (existing.status !== 'PENDING' && !isRejected) {
+      return NextResponse.json(
+        { error: '발급 대기·반려 상태만 변경할 수 있습니다.' },
+        { status: 400 }
+      );
     }
 
     const action = String(body.action || '').trim().toLowerCase();
+    const isResubmit = action === 'resubmit';
+    if (isRejected && action !== 'cancel' && !isResubmit) {
+      return NextResponse.json(
+        { error: '반려 건은 수정 후 재신청 또는 신청취소만 가능합니다.' },
+        { status: 400 }
+      );
+    }
+    if (isResubmit && !isRejected) {
+      return NextResponse.json({ error: '반려 건만 재신청할 수 있습니다.' }, { status: 400 });
+    }
     if (action === 'cancel') {
       const updated = await prisma.parkingPermitRequest.update({
         where: { id },
@@ -318,6 +332,26 @@ export async function PATCH(req: Request) {
       }
       data.purpose = purpose;
     }
+    if (body.checkoutByName != null) {
+      const name = String(body.checkoutByName || '').trim();
+      if (!name) {
+        return NextResponse.json({ error: '반출예정자를 선택해 주세요.' }, { status: 400 });
+      }
+      const currentName = String(existing.checkoutByName || existing.applicantName || '').trim();
+      if (name !== currentName) {
+        const member = await prisma.user.findFirst({
+          where: { name, status: 'Active', unit_id: unitId },
+          select: { id: true },
+        });
+        if (!member) {
+          return NextResponse.json(
+            { error: '반출예정자는 부서 소속원 중에서 선택해 주세요.' },
+            { status: 400 }
+          );
+        }
+      }
+      data.checkoutByName = name.slice(0, 80);
+    }
     if (body.note != null) {
       data.note = String(body.note || '')
         .trim()
@@ -336,7 +370,9 @@ export async function PATCH(req: Request) {
       data.useEndDate = useEndDate;
     }
 
-    if (Object.keys(data).length === 0) {
+    if (isResubmit) {
+      data.status = 'PENDING';
+    } else if (Object.keys(data).length === 0) {
       return NextResponse.json({ error: '수정할 항목이 없습니다.' }, { status: 400 });
     }
 

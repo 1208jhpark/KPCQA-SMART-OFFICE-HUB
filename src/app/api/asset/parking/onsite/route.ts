@@ -216,7 +216,7 @@ export async function POST(req: Request) {
     let applicantUserId = visitor.id;
     let applicantName = String(visitor.name || '').trim();
     let applicantEmail = String(visitor.email || '').trim();
-    let checkoutByName = '';
+    let checkoutByName = applicantName;
 
     if (isParkingAllDayCategory(category)) {
       const drafterId = String(body.applicantUserId || body.drafterUserId || '').trim();

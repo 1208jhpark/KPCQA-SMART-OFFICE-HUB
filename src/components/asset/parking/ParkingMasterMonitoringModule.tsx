@@ -284,7 +284,9 @@ export default function ParkingMasterMonitoringModule() {
   }, [actionKebab]);
 
   const reject = async (item: ParkingItem) => {
-    const reason = window.prompt('반려 사유를 입력하세요.') || '';
+    const input = window.prompt('반려 사유를 입력하세요. (신청 부서에 표시됩니다)');
+    if (input === null) return;
+    const reason = input.trim();
     if (!confirm(`「${item.postNumber}」을(를) 반려할까요?`)) return;
     setSaving(true);
     setActionKebab(null);

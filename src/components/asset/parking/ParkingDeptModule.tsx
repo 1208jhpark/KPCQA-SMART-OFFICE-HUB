@@ -83,6 +83,9 @@ type ParkingItem = {
   checkoutByName?: string;
   status: string;
   createdAt?: string | Date | null;
+  rejectedAt?: string | Date | null;
+  rejectedByName?: string;
+  rejectReason?: string;
 };
 
 type EditDraft = {
@@ -92,6 +95,7 @@ type EditDraft = {
   payee: string;
   purposeSelect: string;
   purposeCustom: string;
+  checkoutByName: string;
 };
 
 function formatYmd(raw?: string | Date | null) {
@@ -128,6 +132,7 @@ export default function ParkingDeptModule() {
     left: number;
   } | null>(null);
   const actionKebabRef = useRef<HTMLDivElement | null>(null);
+  const [rejectReasonItem, setRejectReasonItem] = useState<ParkingItem | null>(null);
   const [groupwareUrl, setGroupwareUrl] = useState(DEFAULT_PARKING_GROUPWARE_URL);
   const [groupwareEditor, setGroupwareEditor] = useState<string | null>(null);
   const [userEmail, setUserEmail] = useState('');
@@ -151,8 +156,13 @@ export default function ParkingDeptModule() {
       }
       setUnitName(String(data.unitName || '').trim());
       const rows = Array.isArray(data.items) ? (data.items as ParkingItem[]) : [];
-      // 발급 대기만 표시 — 발급완료는 마스터에서 관리
-      setItems(rows.filter((row) => normalizeParkingStatus(row.status) === 'PENDING'));
+      // 발급 대기·반려만 표시 — 발급완료는 마스터에서 관리
+      setItems(
+        rows.filter((row) => {
+          const st = normalizeParkingStatus(row.status);
+          return st === 'PENDING' || st === 'REJECTED';
+        })
+      );
     } catch {
       setItems([]);
       setError('목록을 불러오지 못했습니다.');
@@ -271,7 +281,12 @@ export default function ParkingDeptModule() {
   }, [actionKebab]);
 
   const visible = items;
-  const pendingCount = items.length;
+  const pendingCount = items.filter(
+    (row) => normalizeParkingStatus(row.status) === 'PENDING'
+  ).length;
+  const rejectedCount = items.filter(
+    (row) => normalizeParkingStatus(row.status) === 'REJECTED'
+  ).length;
   const resolvedPurpose =
     purposeSelect === PARKING_PURPOSE_CUSTOM
       ? purposeCustom.trim()
@@ -350,8 +365,10 @@ export default function ParkingDeptModule() {
       payee: item.payee || '',
       purposeSelect: purposeParts.select,
       purposeCustom: purposeParts.custom,
+      checkoutByName: String(item.checkoutByName || item.applicantName || '').trim(),
     });
     setActionKebab(null);
+    if (deptMembers.length === 0 && !membersLoading) void loadDeptMembers();
   };
 
   const cancelEdit = () => {
@@ -365,6 +382,7 @@ export default function ParkingDeptModule() {
     if (!draft.category.trim()) return alert('구분을 선택해 주세요.');
     if (!draft.payee.trim()) return alert('지급처를 입력해 주세요.');
     if (!draft.purposeSelect) return alert('용도를 선택해 주세요.');
+    if (!draft.checkoutByName.trim()) return alert('반출예정자를 선택해 주세요.');
     const purposeValue =
       draft.purposeSelect === PARKING_PURPOSE_CUSTOM
         ? draft.purposeCustom.trim()
@@ -377,6 +395,10 @@ export default function ParkingDeptModule() {
       );
     }
     const qty = Math.max(1, Math.round(Number(draft.quantity) || 1));
+    const isResubmit = normalizeParkingStatus(item.status) === 'REJECTED';
+    if (isResubmit && !confirm(`「${item.postNumber}」을(를) 수정 내용으로 재신청할까요?`)) {
+      return;
+    }
     setSaving(true);
     try {
       const res = await fetch('/api/asset/parking/dept', {
@@ -384,16 +406,20 @@ export default function ParkingDeptModule() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           id: item.id,
+          ...(isResubmit ? { action: 'resubmit' } : {}),
           useDate: draft.useDate,
           category: normalizeParkingCategory(draft.category),
           quantity: qty,
           payee: draft.payee.trim(),
           purpose: purposeValue,
+          checkoutByName: draft.checkoutByName.trim(),
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        alert(String(data.error || '수정에 실패했습니다.'));
+        alert(
+          String(data.error || (isResubmit ? '재신청에 실패했습니다.' : '수정에 실패했습니다.'))
+        );
         return;
       }
       cancelEdit();
@@ -622,8 +648,13 @@ export default function ParkingDeptModule() {
                 대기 {pendingCount}
               </span>
             ) : null}
+            {rejectedCount > 0 ? (
+              <span className="text-[11px] font-medium bg-rose-400/90 text-rose-950 px-2 py-0.5 rounded-md">
+                반려 {rejectedCount}
+              </span>
+            ) : null}
           </div>
-          <span className="text-[10px] font-medium text-white/70">발급 대기만 표시</span>
+          <span className="text-[10px] font-medium text-white/70">발급 대기·반려 표시</span>
         </div>
 
         {error ? (
@@ -676,10 +707,10 @@ export default function ParkingDeptModule() {
                 {visible.map((item, index) => {
                   const st = (normalizeParkingStatus(item.status) ||
                     'PENDING') as ParkingPermitStatus;
-                  const canManage = st === 'PENDING';
+                  const canManage = st === 'PENDING' || st === 'REJECTED';
                   const isEditing = editingId === item.id && !!draft;
                   const checkoutDate = item.checkoutDate || item.useDate;
-                  const checkoutBy = item.checkoutByName || '';
+                  const checkoutBy = item.checkoutByName || item.applicantName || '';
                   const proxyLabel = parkingProxyReceiveLabel(
                     checkoutBy,
                     item.applicantName
@@ -744,7 +775,33 @@ export default function ParkingDeptModule() {
                         {item.unitName || unitName || '-'}
                       </td>
                       <td className={`${CELL} text-slate-700`}>
-                        {checkoutBy ? (
+                        {isEditing ? (
+                          <select
+                            value={draft.checkoutByName}
+                            onChange={(e) =>
+                              setDraft((prev) =>
+                                prev ? { ...prev, checkoutByName: e.target.value } : prev
+                              )
+                            }
+                            disabled={membersLoading && deptMembers.length === 0}
+                            className={INPUT}
+                          >
+                            {!draft.checkoutByName ? (
+                              <option value="" disabled>
+                                {membersLoading ? '불러오는 중…' : '선택'}
+                              </option>
+                            ) : null}
+                            {draft.checkoutByName &&
+                            !deptMembers.some((m) => m.name === draft.checkoutByName) ? (
+                              <option value={draft.checkoutByName}>{draft.checkoutByName}</option>
+                            ) : null}
+                            {deptMembers.map((m) => (
+                              <option key={m.id} value={m.name}>
+                                {m.name}
+                              </option>
+                            ))}
+                          </select>
+                        ) : checkoutBy ? (
                           <span className="block leading-tight">
                             <span className="block">{checkoutBy}</span>
                             {proxyLabel ? (
@@ -858,7 +915,7 @@ export default function ParkingDeptModule() {
                               onClick={() => void saveEdit(item)}
                               className="text-[10px] font-medium px-1.5 py-1 rounded-md bg-sky-600 text-white disabled:opacity-40"
                             >
-                              저장
+                              {st === 'REJECTED' ? '재신청' : '저장'}
                             </button>
                             <button
                               type="button"
@@ -882,7 +939,7 @@ export default function ParkingDeptModule() {
                               setActionKebab({
                                 id: item.id,
                                 top: rect.bottom + 4,
-                                left: Math.max(8, rect.right - 132),
+                                left: Math.max(8, rect.right - 148),
                               });
                             }}
                             className={`inline-flex items-center justify-center w-7 h-7 rounded-lg transition-colors ${
@@ -920,15 +977,30 @@ export default function ParkingDeptModule() {
             <div
               ref={actionKebabRef}
               style={{ top: actionKebab.top, left: actionKebab.left }}
-              className="fixed z-[500] w-[132px] rounded-xl border border-slate-200 bg-white shadow-lg py-1 text-left"
+              className="fixed z-[500] w-[148px] rounded-xl border border-slate-200 bg-white shadow-lg py-1 text-left"
             >
+              {normalizeParkingStatus(kebabItem.status) === 'REJECTED' ? (
+                <button
+                  type="button"
+                  disabled={saving}
+                  className="w-full px-3 py-2 text-left text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  onClick={() => {
+                    setRejectReasonItem(kebabItem);
+                    setActionKebab(null);
+                  }}
+                >
+                  반려사유보기
+                </button>
+              ) : null}
               <button
                 type="button"
                 disabled={saving}
                 className="w-full px-3 py-2 text-left text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                 onClick={() => startEdit(kebabItem)}
               >
-                수정
+                {normalizeParkingStatus(kebabItem.status) === 'REJECTED'
+                  ? '수정 후 재신청'
+                  : '수정'}
               </button>
               <button
                 type="button"
@@ -942,6 +1014,56 @@ export default function ParkingDeptModule() {
             document.body
           )
         : null}
+
+      {rejectReasonItem ? (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-900/50 p-4"
+          onClick={() => setRejectReasonItem(null)}
+          role="presentation"
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-xl space-y-3"
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-label="반려 사유"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-base font-medium text-slate-900">반려 사유</h3>
+              <span className="text-[11px] font-medium text-slate-500">
+                {rejectReasonItem.postNumber}
+              </span>
+            </div>
+            <div className="text-[11px] text-slate-500 space-x-2">
+              <span>처리자 {rejectReasonItem.rejectedByName || '-'}</span>
+              <span>·</span>
+              <span>처리일 {formatYmd(rejectReasonItem.rejectedAt) || '-'}</span>
+            </div>
+            <p className="min-h-[5rem] rounded-xl border border-rose-100 bg-rose-50/60 px-3 py-2.5 text-[13px] text-slate-800 whitespace-pre-wrap break-words">
+              {String(rejectReasonItem.rejectReason || '').trim() || '입력된 반려 사유가 없습니다.'}
+            </p>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setRejectReasonItem(null)}
+                className="h-8 px-3 rounded-md text-[11px] font-medium border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+              >
+                닫기
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = rejectReasonItem;
+                  setRejectReasonItem(null);
+                  startEdit(target);
+                }}
+                className="h-8 px-3 rounded-md text-[11px] font-medium bg-sky-600 text-white hover:bg-sky-700"
+              >
+                수정 후 재신청
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {groupwareEditor != null ? (
         <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-900/50 p-4">
