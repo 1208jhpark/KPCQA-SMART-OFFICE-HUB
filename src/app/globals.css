@@ -252,9 +252,13 @@ table.w-full > tbody textarea {
   letter-spacing: 0.02em !important;
 }
 
+.soh-gnb-link.soh-gnb-active {
+  font-weight: 700 !important;
+}
+
 .soh-lnb-active,
 .soh-lnb-active span {
-  font-weight: 600 !important;
+  font-weight: 700 !important;
 }
 
 .soh-lnb-inactive,

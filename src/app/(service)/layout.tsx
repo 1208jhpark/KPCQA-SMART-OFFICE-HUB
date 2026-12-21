@@ -286,7 +286,7 @@ export default function ServiceLayout({ children }: { children: React.ReactNode 
                   onClick={(e) => !l2.is_active && handleInactiveClick(e, l2.name)}
                   className={`soh-gnb-link text-[13px] transition-all relative py-5 uppercase flex items-center gap-1 whitespace-nowrap ${
                     !l2.is_active ? 'opacity-20 cursor-not-allowed text-slate-400' :
-                    isActive ? 'text-indigo-400 after:absolute after:bottom-0 after:left-0 after:right-0 after:h-0.5 after:bg-indigo-400' : 'text-slate-400 hover:text-slate-200'
+                    isActive ? 'soh-gnb-active text-indigo-400 after:absolute after:bottom-0 after:left-0 after:right-0 after:h-0.5 after:bg-indigo-400' : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
                   {l2.name} {!l2.is_active && <span className="px-1.5 py-0.5 bg-red-900/40 text-red-400 rounded text-[8px] font-medium leading-none">OFF</span>}
@@ -394,7 +394,7 @@ export default function ServiceLayout({ children }: { children: React.ReactNode 
                     onClick={(e) => !l3.is_active && handleInactiveClick(e, l3.name)}
                     className={`soh-lnb-link -mx-6 flex items-center justify-between px-10 py-4 transition-colors ${
                       !l3.is_active ? 'opacity-40 grayscale cursor-not-allowed soh-lnb-inactive' :
-                      isActive ? 'bg-indigo-50 text-indigo-600 shadow-[inset_3px_0_0_#4f46e5] soh-lnb-active' : 'text-slate-400 hover:bg-slate-50 soh-lnb-inactive'
+                      isActive ? 'bg-indigo-50 text-indigo-600 shadow-[inset_4px_0_0_#4f46e5] soh-lnb-active' : 'text-slate-400 hover:bg-slate-50 soh-lnb-inactive'
                     }`}
                   >
                     <div className="flex items-center gap-4">
