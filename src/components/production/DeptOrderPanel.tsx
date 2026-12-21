@@ -448,9 +448,12 @@ export default function DeptOrderPanel() {
     }
   };
 
-  /** dept-master·sign: 사유 없이 신청취소 / 그 외 라인: 신청반려+사유 */
+  /** dept-master·sign·bind·print: 사유 없이 신청취소 / 그 외 라인: 신청반려+사유 */
   const useSimpleCancel =
-    productionLine === 'dept-master' || productionLine === 'sign';
+    productionLine === 'dept-master' ||
+    productionLine === 'sign' ||
+    productionLine === 'bind' ||
+    productionLine === 'print';
   /** dept-master·sign·bind·print: 관리번호 열 숨김 · 신청자만 표기 (원문검토/신청내역은 유지) */
   const hideManageNumber =
     productionLine === 'dept-master' ||
@@ -1537,9 +1540,7 @@ export default function DeptOrderPanel() {
                   openRevertOffer(row);
                 }}
               >
-                {productionLine === 'dept-master' || productionLine === 'sign'
-                  ? '↺ 묶음발주 취소'
-                  : '↺ 신청검토 복구 · 묶음발주 취소'}
+                ↺ 묶음발주 취소
               </button>
             ) : (
               <button
