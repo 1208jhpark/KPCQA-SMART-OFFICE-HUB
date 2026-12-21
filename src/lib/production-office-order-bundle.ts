@@ -182,7 +182,8 @@ function setSheetCell(
   c: number,
   value: string | number
 ) {
-  const addr = XLSX.utils.encode_cell({ r, c });
+  // 축약 표기({ r, c }) 금지 — 운영 빌드 압축기가 인라인 시 변수명을 잘못 바꿔 "c is not defined" 발생
+  const addr = XLSX.utils.encode_cell({ r: r, c: c });
   if (typeof value === 'number') {
     ws[addr] = { t: 'n', v: value, z: '#,##0' };
   } else {
@@ -191,7 +192,7 @@ function setSheetCell(
 }
 
 function clearSheetCell(ws: XLSX.WorkSheet, r: number, c: number) {
-  delete ws[XLSX.utils.encode_cell({ r, c })];
+  delete ws[XLSX.utils.encode_cell({ r: r, c: c })];
 }
 
 function shiftSheetRows(ws: XLSX.WorkSheet, at: number, count: number) {
@@ -750,7 +751,7 @@ function withProductNameMerges(src: XLSX.WorkSheet): XLSX.Range[] {
     if (isFooterRow(row)) break;
     if (!isProductRow(row, colOf)) continue;
     if (!hasMerge(merges, r, c0, c1)) {
-      merges.push({ s: { r, c: c0 }, e: { r, c: c1 } });
+      merges.push({ s: { r: r, c: c0 }, e: { r: r, c: c1 } });
     }
   }
   return merges;
