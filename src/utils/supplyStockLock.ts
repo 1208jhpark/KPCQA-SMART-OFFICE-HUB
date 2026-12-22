@@ -14,7 +14,7 @@ export function parseSupplyItemExt(description: unknown): Record<string, any> {
 }
 
 /**
- * true면 수정 모달에서 현재고 직접 입력 불가 (LV_1 강제보정 제외).
+ * true면 수정 모달에서 현재고 직접 입력 불가 (LV_1·Edit Special 강제보정 제외).
  * - stock_locked: 한 번이라도 게시 올리면 영구
  * - 현재 게시 중: 레거시(플래그 없는 기존 게시 품목)
  * - 입고·신청 이력이 있으면 재고 흐름이 시작된 것으로 보고 잠금

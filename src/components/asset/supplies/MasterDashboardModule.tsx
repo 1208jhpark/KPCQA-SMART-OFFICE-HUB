@@ -1237,9 +1237,7 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
                     <label className="text-[10px] font-black text-blue-600 uppercase tracking-widest block mb-1.5">
                       현재고 <span className="text-slate-400 normal-case tracking-normal">({editModal.r_unit || '지급단위'})</span>
                       {!editModal.isNew && canForceStock && editModal.stockLocked && (
-                        <span className="ml-1 text-amber-600 normal-case tracking-normal">
-                          ({isLv1 ? 'LV_1' : 'Edit Special'} 강제보정)
-                        </span>
+                        <span className="ml-1 text-amber-600 normal-case tracking-normal">(강제보정)</span>
                       )}
                       {!editModal.isNew && editModal.canEditStock && !editModal.stockLocked && (
                         <span className="ml-1 text-emerald-600 normal-case tracking-normal">(게시 전 초기설정)</span>
