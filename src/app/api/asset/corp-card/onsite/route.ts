@@ -74,18 +74,30 @@ async function findUnitMembers(rootUnitId: string) {
     },
     orderBy: [{ name: 'asc' }],
   });
-  return users
+  const rows = users
     .map((u) => {
       const email = String(u.email || '').trim();
-      const emailLocal = email.includes('@') ? email.split('@')[0] : email;
       return {
         id: u.id,
         name: String(u.name || '').trim(),
-        emailLocal,
+        emailLocal: email.includes('@') ? email.split('@')[0] : email,
         unitName: String(u.unit?.unit_name || '').trim(),
       };
     })
     .filter((u) => u.name);
+
+  // 같은 부서 안에 동명이인이 있을 때만 계정(이메일 앞주소)을 내려보낸다 (계정 노출 최소화)
+  const dupCount = new Map<string, number>();
+  for (const r of rows) {
+    const key = `${r.unitName}\u0000${r.name}`;
+    dupCount.set(key, (dupCount.get(key) || 0) + 1);
+  }
+  return rows.map(({ emailLocal, ...rest }) => ({
+    ...rest,
+    ...((dupCount.get(`${rest.unitName}\u0000${rest.name}`) || 0) > 1 && emailLocal
+      ? { emailLocal }
+      : {}),
+  }));
 }
 
 let tableReady: Promise<void> | null = null;

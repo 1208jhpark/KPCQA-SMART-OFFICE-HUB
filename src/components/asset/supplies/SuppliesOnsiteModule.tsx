@@ -48,14 +48,9 @@ export default function SuppliesOnsiteModule() {
   const filteredItems = items.filter((item) => {
     const needle = q.trim().toLowerCase();
     if (!needle) return true;
-    return (
-      String(item.name || '')
-        .toLowerCase()
-        .includes(needle) ||
-      String(item.category || '')
-        .toLowerCase()
-        .includes(needle)
-    );
+    return String(item.name || '')
+      .toLowerCase()
+      .includes(needle);
   });
 
   const loadUnits = useCallback(async () => {
@@ -378,7 +373,6 @@ export default function SuppliesOnsiteModule() {
                         <div className="min-w-0">
                           <div className="text-sm font-medium text-slate-800 truncate">{item.name}</div>
                           <div className="text-[11px] text-slate-500 mt-0.5">
-                            {item.category || '미분류'} ·{' '}
                             <span className={out ? 'text-slate-400' : 'text-indigo-600 font-medium'}>
                               재고 {supplyIssueQtyLines(item.description, stock).join(' / ')}
                             </span>

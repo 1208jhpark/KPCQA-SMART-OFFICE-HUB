@@ -1344,9 +1344,6 @@ export default function WorkBoardModule() {
                   <h2 className="text-[16px] font-semibold text-white shrink-0 leading-tight pt-[3px]">
                     워크 보드
                   </h2>
-                  <p className="text-[10px] font-normal text-slate-300 truncate min-w-0">
-                    날짜를 누르면 프로젝트 보드가 열립니다
-                  </p>
                 </div>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
@@ -1601,9 +1598,7 @@ export default function WorkBoardModule() {
                 </div>
               </div>
               <p className="text-[11px] text-slate-500 leading-snug">
-                세부분야 상태가 모두 진행 중이면 진행 중 보드로, 모두 완료면 완료 보드로
-                이동합니다. 오른쪽 ⋮⋮ 을 끌어 같은 열 안에서 순서를 바꿀 수 있습니다.
-                달력의 월 다운은 월간 일자별, 우측 일 다운은 선택일 보드 전체입니다.
+                프로젝트 세부분야 상태에 따라 진행중&gt;완료로 이동합니다. ⋮⋮ 로 위 아래 순서를 바꿀 수 있습니다.
               </p>
             </div>
 
