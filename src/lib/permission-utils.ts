@@ -60,6 +60,51 @@ export function isSystemLv1User(user: { roles?: unknown; role?: unknown } | null
 }
 
 /**
+ * Edit Special — 해당 경로 메뉴 또는 상위(parent) 체인에 Master 책임자 / Task Editor로 지정된 사람.
+ * (일반 Edit Level 통과자는 제외) · LV_1은 항상 true
+ */
+export function isEditSpecialOnPath(
+  user: { id?: unknown; email?: unknown; roles?: unknown; role?: unknown } | null | undefined,
+  menuPath: string,
+  allMenus: any[] = []
+): boolean {
+  if (!user) return false;
+  if (isSystemLv1User(user)) return true;
+  const uid = String(user.id || '').trim();
+  const email = String(user.email || '').trim().toLowerCase();
+  const key = String(menuPath || '').replace(/\/$/, '').toLowerCase();
+  if (!key || !Array.isArray(allMenus) || allMenus.length === 0) return false;
+
+  const byId = new Map(allMenus.map((m) => [String(m?.id), m]));
+  let cur = allMenus.find(
+    (m) => String(m?.path || '').replace(/\/$/, '').toLowerCase() === key
+  );
+  const seen = new Set<string>();
+  while (cur) {
+    const id = String(cur.id || '');
+    if (id) {
+      if (seen.has(id)) break;
+      seen.add(id);
+    }
+    if (uid && isMenuMasterUser(uid, cur)) return true;
+    if (
+      email &&
+      safeArray(cur.task_masters).some(
+        (tm: any) =>
+          String(typeof tm === 'string' ? tm : tm?.email || '')
+            .trim()
+            .toLowerCase() === email
+      )
+    ) {
+      return true;
+    }
+    const pid = cur.parent_id != null ? String(cur.parent_id) : '';
+    cur = pid ? byId.get(pid) : null;
+  }
+  return false;
+}
+
+/**
  * 하위(자손) interface 카드 중 Master로 지정된 메뉴가 있는지.
  * Step3 사이드바는 L3 권한만 보므로, L4 Master만 있어도 조상 L3/L2가 보여야 함.
  */

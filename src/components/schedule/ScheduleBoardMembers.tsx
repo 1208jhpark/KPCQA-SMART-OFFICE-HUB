@@ -9,8 +9,16 @@ type BoardMember = {
   duty?: string;
 };
 
-/** `/schedule/dashboard` · `/schedule/work-board` 상단 공유 멤버 */
-export default function ScheduleBoardMembers() {
+/** `/schedule/dashboard` · `/schedule/work-board` 상단 공유 멤버 (기본 접힘 · 클릭 시 펼침) */
+export default function ScheduleBoardMembers({
+  rightSlot,
+  shareLabel = '워크보드를 공유하는 사람',
+}: {
+  rightSlot?: React.ReactNode;
+  /** 제목 옆 설명 문구 (화면별) */
+  shareLabel?: string;
+}) {
+  const [expanded, setExpanded] = useState(false);
   const [unitName, setUnitName] = useState('');
   const [members, setMembers] = useState<BoardMember[]>([]);
   const [membersLoading, setMembersLoading] = useState(true);
@@ -51,17 +59,26 @@ export default function ScheduleBoardMembers() {
   }, []);
 
   return (
-    <section className="shrink-0 bg-white rounded-2xl border border-slate-200 shadow-sm px-4 py-3">
-      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 mb-2">
+    <section className="relative z-30 shrink-0 bg-white rounded-2xl border border-slate-200 shadow-sm px-4 py-2.5">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        aria-expanded={expanded}
+        className="min-w-0 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-left rounded-md hover:opacity-80"
+        title={expanded ? '공유 멤버 접기' : '공유 멤버 펼치기'}
+      >
+        <span
+          className={`self-center text-[10px] text-slate-400 transition-transform ${expanded ? 'rotate-90' : ''}`}
+          aria-hidden
+        >
+          ▶
+        </span>
         <p className="text-[10px] font-medium text-slate-500 uppercase tracking-widest">
           Board Members
         </p>
         <p className="text-[11px] font-medium text-slate-800">
-          공유일정
-          <span className="mx-1.5 inline-block text-slate-300 select-none" aria-hidden>
-            ·
-          </span>
-          워크보드를 공유하는 사람
+          {shareLabel}
           {unitName ? (
             <span className="text-slate-500 font-normal">
               <span className="mx-1.5 inline-block text-slate-300 select-none" aria-hidden>
@@ -76,18 +93,20 @@ export default function ScheduleBoardMembers() {
             {members.length}명
           </span>
         )}
+      </button>
+      {rightSlot ? <div className="ml-auto w-full sm:w-auto">{rightSlot}</div> : null}
       </div>
 
-      {membersLoading ? (
-        <p className="text-[12px] font-normal text-slate-400">불러오는 중…</p>
+      {!expanded ? null : membersLoading ? (
+        <p className="mt-2 text-[12px] font-normal text-slate-400">불러오는 중…</p>
       ) : membersError ? (
-        <p className="text-[12px] font-normal text-amber-700">{membersError}</p>
+        <p className="mt-2 text-[12px] font-normal text-amber-700">{membersError}</p>
       ) : members.length === 0 ? (
-        <p className="text-[12px] font-normal text-slate-400">
+        <p className="mt-2 text-[12px] font-normal text-slate-400">
           동일 소속으로 등록된 사용자가 없습니다.
         </p>
       ) : (
-        <ul className="flex flex-wrap gap-1.5">
+        <ul className="mt-2 flex flex-wrap gap-1.5">
           {members.map((m) => (
             <li
               key={m.id}

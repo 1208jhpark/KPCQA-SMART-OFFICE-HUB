@@ -6,7 +6,7 @@ import { createPortal } from 'react-dom';
 import { usePathname } from 'next/navigation';
 import Link from 'next/link';
 import { getKSTDateString } from '@/utils/dateUtils';
-import { resolveInterfaceEditState, isSystemLv1User } from '@/lib/permission-utils';
+import { resolveInterfaceEditState, isSystemLv1User, isEditSpecialOnPath } from '@/lib/permission-utils';
 import { parseSupplyOwnerDepts, parseSupplyOwnerUnitIds, resolveTopOrgName } from '@/utils/orgUnits';
 import { isSupplyDirectStockLocked, withSupplyStockLocked } from '@/utils/supplyStockLock';
 import {
@@ -32,6 +32,7 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
   const [pendingItemIds, setPendingItemIds] = useState<string[]>([]);
   const [currentUser, setCurrentUser] = useState<any>(propUser || null);
   const [interfaceConfig, setInterfaceConfig] = useState<any>(null);
+  const [allMenus, setAllMenus] = useState<any[]>([]);
   const [permissionSummary, setPermissionSummary] = useState<{
     masterName: string;
     accessDesignate: string;
@@ -91,6 +92,7 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
 
       if (ifRes && ifRes.ok) {
         const interfaces = await ifRes.json();
+        setAllMenus(Array.isArray(interfaces) ? interfaces : []);
         const menu = Array.isArray(interfaces)
           ? interfaces.find((m: any) => m.path === MENU_PATH || m.path?.includes('/supplies/master/dashboard'))
           : null;
@@ -170,6 +172,12 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
       return m ? `LV_${m[0]}` === 'LV_1' : String(r) === 'LV_1';
     });
   }, [currentUser]);
+
+  /** 게시 후 잠긴 현재고 강제보정 — LV_1 · interface Edit Special(Master·Task Editor) */
+  const canForceStock = useMemo(
+    () => isLv1 || isEditSpecialOnPath(currentUser, MENU_PATH, allMenus),
+    [isLv1, currentUser, allMenus]
+  );
 
   const alertNoEditPermission = () => alert('편집 권한이 없습니다.');
   const alertNoLv1Permission = () => alert('LV_1(마스터) 권한이 필요합니다.');
@@ -347,8 +355,8 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
       note: ext.note || '',
       publish_note: ext.publish_note || '',
       image_url: item.image_url || '',
-      // 최초 게시 전(올리기 상태)·이력 없음 → 현재고 직접 설정 허용 / 게시 후·LV_1 제외 잠금
-      canEditStock: isLv1 || !stockLocked,
+      // 최초 게시 전(올리기 상태)·이력 없음 → 현재고 직접 설정 허용 / 게시 후·강제보정 권한자 제외 잠금
+      canEditStock: canForceStock || !stockLocked,
       stockLocked,
     });
   };
@@ -381,11 +389,11 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
       if (sUnit2 === sUnit) return alert('보조 지급단위는 기본 단위와 달라야 합니다.');
       if (ratio < 1) return alert('보조 단위 환산은 1 이상이어야 합니다. (예: 1박스 = 500장)');
     }
-    const canEditStock = Boolean(editModal.isNew || editModal.canEditStock || isLv1);
+    const canEditStock = Boolean(editModal.isNew || editModal.canEditStock || canForceStock);
     const payload = {
       ...(editModal.isNew ? {} : { id: editModal.id.trim() }),
       name: editModal.name,
-      // 신규·최초게시 전·LV_1만 현재고 전송 (잠금 후 평소는 입고 API)
+      // 신규·최초게시 전·강제보정 권한자만 현재고 전송 (잠금 후 평소는 입고 API)
       ...(canEditStock ? { current_stock: Number(editModal.current_stock) || 0 } : {}),
       alert_qty: Number(editModal.alert_qty) || 0,
       category: '소모품',
@@ -1228,14 +1236,16 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
                   <div>
                     <label className="text-[10px] font-black text-blue-600 uppercase tracking-widest block mb-1.5">
                       현재고 <span className="text-slate-400 normal-case tracking-normal">({editModal.r_unit || '지급단위'})</span>
-                      {!editModal.isNew && isLv1 && editModal.stockLocked && (
-                        <span className="ml-1 text-amber-600 normal-case tracking-normal">(LV_1 강제보정)</span>
+                      {!editModal.isNew && canForceStock && editModal.stockLocked && (
+                        <span className="ml-1 text-amber-600 normal-case tracking-normal">
+                          ({isLv1 ? 'LV_1' : 'Edit Special'} 강제보정)
+                        </span>
                       )}
-                      {!editModal.isNew && editModal.canEditStock && !isLv1 && (
+                      {!editModal.isNew && editModal.canEditStock && !editModal.stockLocked && (
                         <span className="ml-1 text-emerald-600 normal-case tracking-normal">(게시 전 초기설정)</span>
                       )}
                     </label>
-                    {editModal.isNew || editModal.canEditStock || isLv1 ? (
+                    {editModal.isNew || editModal.canEditStock || canForceStock ? (
                       <>
                         <input
                           type="number"
@@ -1245,7 +1255,7 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
                           onChange={(e) => setEditModal({ ...editModal, current_stock: e.target.value })}
                           className="w-full p-2.5 bg-white border border-blue-200 rounded-xl text-xs font-black text-blue-600 outline-none focus:border-blue-500 shadow-sm text-right"
                         />
-                        {!editModal.isNew && isLv1 && editModal.stockLocked && (
+                        {!editModal.isNew && canForceStock && editModal.stockLocked && (
                           <p className="text-[9px] text-amber-700/90 font-bold mt-1.5 leading-tight">
                             배포 초기재고·보정용 · 평소 재고는 입고 / 신청 선차감으로만 변경하세요.
                           </p>

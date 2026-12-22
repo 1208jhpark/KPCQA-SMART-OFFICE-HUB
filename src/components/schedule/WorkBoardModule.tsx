@@ -14,6 +14,7 @@ import {
   type WorkStatus,
 } from '@/lib/work-board-lines';
 import ScheduleBoardMembers from '@/components/schedule/ScheduleBoardMembers';
+import ScheduleCalendarSearch from '@/components/schedule/ScheduleCalendarSearch';
 
 type WorkItem = {
   id: string;
@@ -843,6 +844,8 @@ export default function WorkBoardModule() {
   const [viewMonth, setViewMonth] = useState(nowM);
   const [selectedDate, setSelectedDate] = useState(today);
   const [unitName, setUnitName] = useState('');
+  /** 로그인 사용자 이름 — 새 프로젝트 등록자로 저장됨 */
+  const [myName, setMyName] = useState('');
   const [monthItems, setMonthItems] = useState<WorkItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -872,6 +875,14 @@ export default function WorkBoardModule() {
   const dragRef = useRef<{ id: string; col: WorkStatus } | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
+  /** 검색 결과 선택 시 카드 잠깐 강조 */
+  const [flashItemId, setFlashItemId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!flashItemId) return;
+    const timer = window.setTimeout(() => setFlashItemId(null), 2500);
+    return () => window.clearTimeout(timer);
+  }, [flashItemId]);
 
   const clearDrag = useCallback(() => {
     dragRef.current = null;
@@ -901,6 +912,7 @@ export default function WorkBoardModule() {
         return;
       }
       setUnitName(String(data.unitName || '').trim());
+      if (data.myName) setMyName(String(data.myName).trim());
       setMonthItems(Array.isArray(data.items) ? data.items : []);
     } catch {
       setMonthItems([]);
@@ -1292,9 +1304,19 @@ export default function WorkBoardModule() {
   };
 
   return (
-    <div className="h-[calc(100dvh-3.5rem)] bg-slate-50 font-sans flex flex-col overflow-hidden">
+    <div className="h-[calc(100dvh-3.5rem)] bg-[#e6ebf0] font-sans flex flex-col overflow-hidden">
       <div className="w-full max-w-[1760px] mx-auto flex-1 min-h-0 flex flex-col px-4 md:px-6 pt-5 pb-5 gap-4">
-        <ScheduleBoardMembers />
+        <ScheduleBoardMembers
+          rightSlot={
+            <ScheduleCalendarSearch
+              source="workboard"
+              onSelect={(hit) => {
+                if (hit.start_date) setSelectedDate(hit.start_date);
+                setFlashItemId(hit.id);
+              }}
+            />
+          }
+        />
 
         {error ? (
           <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-[13px] text-amber-800">
@@ -1311,16 +1333,18 @@ export default function WorkBoardModule() {
 
         <div className="flex-1 min-h-0 grid grid-cols-1 xl:grid-cols-[minmax(320px,0.95fr)_minmax(0,1.35fr)] gap-4 overflow-y-auto xl:overflow-hidden">
           <section className="min-h-0 xl:h-full bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
-            <div className="px-4 py-2.5 min-h-[3.25rem] border-b border-teal-100 bg-teal-50 flex flex-wrap items-center justify-between gap-3 shrink-0">
+            <div className="px-4 py-2.5 min-h-[3.25rem] border-b border-slate-800 bg-slate-700 flex flex-wrap items-center justify-between gap-3 shrink-0">
               <div className="min-w-0">
-                <p className="text-[10px] font-medium text-slate-500 uppercase tracking-widest">
-                  Work Board Calendar
-                </p>
-                <div className="mt-0.5 flex items-baseline gap-2 min-w-0">
-                  <h2 className="text-sm font-semibold text-slate-900 shrink-0 tabular-nums">
-                    {viewYear}.{pad2(viewMonth)}
+                <div className="flex items-center gap-x-2 min-w-0">
+                  {unitName ? (
+                    <span className="inline-block max-w-[12rem] truncate rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[13px] font-semibold text-indigo-700 leading-tight">
+                      {unitName}
+                    </span>
+                  ) : null}
+                  <h2 className="text-[16px] font-semibold text-white shrink-0 leading-tight pt-[3px]">
+                    워크 보드
                   </h2>
-                  <p className="text-[10px] font-normal text-slate-400 truncate min-w-0">
+                  <p className="text-[10px] font-normal text-slate-300 truncate min-w-0">
                     날짜를 누르면 프로젝트 보드가 열립니다
                   </p>
                 </div>
@@ -1362,24 +1386,24 @@ export default function WorkBoardModule() {
                     }}
                     className="h-7 px-2.5 bg-emerald-50 text-emerald-700 text-[10px] font-medium hover:bg-emerald-100"
                   >
-                    엑셀
+                    ⬇ 엑셀
                   </button>
                 </div>
                 <button
                   type="button"
                   onClick={() => shiftMonth(-1)}
-                  className="w-7 h-7 rounded-md border border-slate-200 text-slate-600 font-normal hover:bg-slate-50 text-sm"
+                  className="w-7 h-7 rounded-md border border-slate-300 bg-white text-slate-600 font-normal hover:bg-slate-100 text-sm"
                   aria-label="이전 달"
                 >
                   ‹
                 </button>
-                <p className="text-xs font-medium text-slate-800 tabular-nums min-w-[5.5rem] text-center">
+                <p className="text-[16px] font-semibold text-white tabular-nums leading-tight min-w-[5.5rem] text-center">
                   {viewYear}.{pad2(viewMonth)}
                 </p>
                 <button
                   type="button"
                   onClick={() => shiftMonth(1)}
-                  className="w-7 h-7 rounded-md border border-slate-200 text-slate-600 font-normal hover:bg-slate-50 text-sm"
+                  className="w-7 h-7 rounded-md border border-slate-300 bg-white text-slate-600 font-normal hover:bg-slate-100 text-sm"
                   aria-label="다음 달"
                 >
                   ›
@@ -1572,7 +1596,7 @@ export default function WorkBoardModule() {
                     }}
                     className="h-7 px-2.5 bg-emerald-50 text-emerald-700 text-[10px] font-medium hover:bg-emerald-100"
                   >
-                    엑셀
+                    ⬇ 엑셀
                   </button>
                 </div>
               </div>
@@ -1604,9 +1628,9 @@ export default function WorkBoardModule() {
                         type="button"
                         onClick={() => openCreate()}
                         disabled={saving}
-                        className="shrink-0 h-6 px-2 rounded-md bg-slate-900 text-[10px] font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                        className="shrink-0 h-6 px-2 rounded-md bg-slate-700 text-[10px] font-medium text-white hover:bg-slate-600 disabled:opacity-50"
                       >
-                        + 프로젝트 추가
+                        + 추가
                       </button>
                     ) : null}
                   </div>
@@ -1647,6 +1671,8 @@ export default function WorkBoardModule() {
                             }}
                             className={`rounded-md border hover:border-rose-300 ${
                               isDragging ? 'opacity-50' : ''
+                            } ${
+                              flashItemId === item.id ? 'ring-2 ring-amber-400 ring-offset-1' : ''
                             } ${
                               isDropTarget
                                 ? 'border-sky-400 ring-1 ring-sky-300'
@@ -2003,7 +2029,10 @@ export default function WorkBoardModule() {
                     ) : null}
                   </div>
                 ) : (
-                  <span />
+                  <span className="inline-flex items-center gap-1.5 min-w-0 rounded-lg bg-indigo-50 border border-indigo-100 px-2.5 py-1.5 text-[11px] text-indigo-700">
+                    <span aria-hidden>👤</span>
+                    <span className="truncate font-semibold">{myName || '-'}</span>
+                  </span>
                 )}
               </div>
               <div className="flex gap-2 shrink-0">

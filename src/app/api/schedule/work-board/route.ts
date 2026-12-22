@@ -158,7 +158,9 @@ function ensureTable() {
   return tableReady;
 }
 
-/** GET ?from=&to= | ?date= */
+const WORK_SEARCH_LIMIT = 200;
+
+/** GET ?from=&to= | ?date= | ?q=&from=&to= (제목·메모·세부분야·담당자 검색) */
 export async function GET(req: Request) {
   try {
     const auth = await authorizeWorkBoard();
@@ -172,6 +174,39 @@ export async function GET(req: Request) {
     const date = normalizeYmd(searchParams.get('date'));
     const from = normalizeYmd(searchParams.get('from'));
     const to = normalizeYmd(searchParams.get('to'));
+
+    const q = String(searchParams.get('q') || '').trim().slice(0, 100);
+    if (q) {
+      const escaped = q.replace(/[\\%_]/g, (c) => `\\${c}`);
+      const found = await prisma.$queryRawUnsafe<WorkRow[]>(
+        `SELECT ${SELECT_COLS}
+         FROM "ScheduleWorkBoardItem"
+         WHERE unit_id = $1
+           AND board_date IS NOT NULL
+           AND ($3::text = '' OR COALESCE(NULLIF(due_date, ''), board_date) >= $3::text)
+           AND ($4::text = '' OR board_date <= $4::text)
+           AND (
+             title ILIKE $2
+             OR COALESCE(note, '') ILIKE $2
+             OR COALESCE(lines::text, '') ILIKE $2
+             OR COALESCE(assignee_name, '') ILIKE $2
+             OR COALESCE(creator_name, '') ILIKE $2
+           )
+         ORDER BY board_date DESC, "createdAt" DESC
+         LIMIT ${WORK_SEARCH_LIMIT}`,
+        unitId,
+        `%${escaped}%`,
+        from || '',
+        to || ''
+      );
+      return NextResponse.json({
+        unitId,
+        unitName,
+        q,
+        items: found.map(mapItem),
+        limited: found.length >= WORK_SEARCH_LIMIT,
+      });
+    }
 
     let items: WorkRow[];
     if (date) {
@@ -218,6 +253,7 @@ export async function GET(req: Request) {
     return NextResponse.json({
       unitId,
       unitName,
+      myName: String(auth.user.name || '').trim(),
       items: items.map(mapItem),
       date,
       from,

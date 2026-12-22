@@ -186,11 +186,34 @@ function EventTitleDetail({
   );
 }
 
-/** 엑셀 등 — 메인 + 상세 줄바꿈 */
+/**
+ * 엑셀 — 화면 UI와 같은 계층 표기
+ *   [메인]
+ *     - 상세
+ *     - 상세
+ */
 function formatEventTitlesMultiline(ev: Pick<CalEvent, 'title' | 'note'>): string {
   const main = getMainTitle(ev);
   const details = getDetailTitles(ev);
-  return [main, ...details].filter(Boolean).join('\n');
+  const lines: string[] = [];
+  if (main) lines.push(`[${main}]`);
+  for (const d of details) lines.push(main ? `  - ${d}` : `- ${d}`);
+  return lines.join('\n');
+}
+
+/** 엑셀 셀용 — [메인]만 볼드, 상세(  - …)는 일반 글씨 (ExcelJS richText) */
+function buildTitleRichText(ev: Pick<CalEvent, 'title' | 'note'>) {
+  const main = getMainTitle(ev);
+  const details = getDetailTitles(ev);
+  const base = { name: '맑은 고딕', size: 9, color: { argb: 'FF222222' } };
+  const runs: Array<{ text: string; font: Record<string, unknown> }> = [];
+  if (main) runs.push({ text: `[${main}]`, font: { ...base, bold: true } });
+  details.forEach((d, i) => {
+    const prefix = main ? '\n  - ' : i === 0 ? '- ' : '\n- ';
+    runs.push({ text: `${prefix}${d}`, font: { ...base, bold: false } });
+  });
+  if (runs.length === 0) runs.push({ text: '', font: base });
+  return { richText: runs };
 }
 
 /** 인쇄 HTML용 — 메인 + 상세(있으면 줄바꿈) */
@@ -569,10 +592,15 @@ async function downloadDayScheduleExcel(opts: {
     cell.border = border;
   });
 
-  const pushDataRow = (vals: string[]) => {
+  const pushDataRow = (vals: string[], ev?: CalEvent) => {
     const row = sheet.addRow(vals);
     row.eachCell((cell, col) => {
-      cell.font = { name: '맑은 고딕', size: 9, color: { argb: 'FF222222' } };
+      cell.font = {
+        name: '맑은 고딕',
+        size: 9,
+        bold: col === 1, // 시간 칼럼 전체 볼드
+        color: { argb: 'FF222222' },
+      };
       cell.border = border;
       cell.alignment = {
         vertical: 'middle',
@@ -580,6 +608,7 @@ async function downloadDayScheduleExcel(opts: {
         wrapText: true,
       };
     });
+    if (ev) row.getCell(3).value = buildTitleRichText(ev);
     const lines = Math.max(
       1,
       ...vals.map((v) => String(v || '').split(/\n/).length)
@@ -601,7 +630,7 @@ async function downloadDayScheduleExcel(opts: {
         formatEventTitlesMultiline(ev),
         String(ev.location || '').trim(),
         String(ev.attendees || '').trim(),
-      ]);
+      ], ev);
     }
   }
 
@@ -665,10 +694,15 @@ async function downloadMonthScheduleExcel(opts: {
     cell.border = border;
   });
 
-  const pushDataRow = (vals: string[]) => {
+  const pushDataRow = (vals: string[], ev?: CalEvent) => {
     const row = sheet.addRow(vals);
     row.eachCell((cell, col) => {
-      cell.font = { name: '맑은 고딕', size: 9, color: { argb: 'FF222222' } };
+      cell.font = {
+        name: '맑은 고딕',
+        size: 9,
+        bold: col === 2, // 시간 칼럼 전체 볼드
+        color: { argb: 'FF222222' },
+      };
       cell.border = border;
       cell.alignment = {
         vertical: 'middle',
@@ -676,6 +710,7 @@ async function downloadMonthScheduleExcel(opts: {
         wrapText: true,
       };
     });
+    if (ev) row.getCell(4).value = buildTitleRichText(ev);
     const lines = Math.max(
       1,
       ...vals.map((v) => String(v || '').split(/\n/).length)
@@ -714,7 +749,7 @@ async function downloadMonthScheduleExcel(opts: {
         formatEventTitlesMultiline(ev),
         String(ev.location || '').trim(),
         String(ev.attendees || '').trim(),
-      ]);
+      ], ev);
       firstOfDay = false;
     }
 
@@ -1149,7 +1184,12 @@ type PurposeEditState =
       color: string;
     };
 
-export default function DeptSharedCalendar() {
+export default function DeptSharedCalendar({
+  focus = null,
+}: {
+  /** 검색 결과 선택 시 해당 날짜로 이동 · Detail 강조 */
+  focus?: { date: string; eventId: string; nonce: number } | null;
+} = {}) {
   const { year: nowY, month: nowM } = getKSTNowYearMonth();
   const today = getKSTDateString() || ymd(nowY, nowM, 1);
 
@@ -1165,7 +1205,22 @@ export default function DeptSharedCalendar() {
   const [modal, setModal] = useState<ModalState>(null);
   const [purposeEdit, setPurposeEdit] = useState<PurposeEditState>(null);
   const [manageOpen, setManageOpen] = useState(false);
+  const [flashEventId, setFlashEventId] = useState<string | null>(null);
+  /** 로그인 사용자 이름 — 새 일정 등록자로 저장됨 */
+  const [myName, setMyName] = useState('');
   const savingRef = useRef(false);
+
+  useEffect(() => {
+    if (!focus) return;
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(focus.date);
+    if (!m) return;
+    setViewYear(Number(m[1]));
+    setViewMonth(Number(m[2]));
+    setSelectedDate(focus.date);
+    setFlashEventId(focus.eventId);
+    const timer = window.setTimeout(() => setFlashEventId(null), 2500);
+    return () => window.clearTimeout(timer);
+  }, [focus]);
 
   const monthRange = useMemo(() => {
     const from = ymd(viewYear, viewMonth, 1);
@@ -1203,6 +1258,7 @@ export default function DeptSharedCalendar() {
       }
       const data = await res.json();
       setUnitName(String(data.unitName || '').trim());
+      if (data.myName) setMyName(String(data.myName).trim());
       setEvents(Array.isArray(data.events) ? data.events : []);
     } catch {
       setEvents([]);
@@ -1279,6 +1335,18 @@ export default function DeptSharedCalendar() {
     if (!target) return;
     root.scrollTop = Math.max(0, target.offsetTop - 8);
   }, [selectedDate, firstTimedSlot]);
+
+  useEffect(() => {
+    if (!flashEventId) return;
+    const span = timedSpans.find((s) => s.ev.id === flashEventId);
+    const root = timelineScrollRef.current;
+    if (!span || !root) return;
+    const slot = TIME_OPTIONS[span.startIdx];
+    const target = slot
+      ? root.querySelector<HTMLElement>(`[data-time-slot="${slot}"]`)
+      : null;
+    if (target) root.scrollTop = Math.max(0, target.offsetTop - 8);
+  }, [flashEventId, timedSpans]);
 
   const selectedHoliday = holidays.get(selectedDate) || null;
 
@@ -1473,20 +1541,16 @@ export default function DeptSharedCalendar() {
     {/* 좌: 달력 / 우: Detail — 1:1 */}
     <div className="h-full min-h-0 grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
       <div className="min-w-0 min-h-0 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
-      <div className="px-4 py-2.5 min-h-[3.25rem] border-b border-sky-100 bg-sky-50 flex flex-wrap items-center justify-between gap-3 shrink-0">
-        <div className="min-w-0 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-          <p className="text-[10px] font-medium text-slate-500 uppercase tracking-widest leading-none">
-            Shared Team Calendar
-          </p>
-          <h2 className="text-[16px] font-semibold text-slate-900 truncate leading-tight">
-            공유 일정{unitName ? ` (${unitName})` : ''}
+      <div className="px-4 py-2.5 min-h-[3.25rem] border-b border-sky-200/70 bg-sky-100/70 flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+          {unitName ? (
+            <span className="inline-block max-w-[12rem] truncate rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[13px] font-semibold text-indigo-700 leading-tight">
+              {unitName}
+            </span>
+          ) : null}
+          <h2 className="text-[16px] font-semibold text-slate-900 truncate leading-tight pt-[3px]">
+            공유 일정
           </h2>
-          <p
-            className="text-[10px] font-normal text-slate-400 truncate min-w-0 max-w-[14rem] hidden xl:inline"
-            title="해당 소속 부서원만 보는 공유 일정표 · 상위 본부·하위 소속 제외"
-          >
-            해당 소속 부서원만 보는 공유 일정표
-          </p>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
           <button
@@ -1497,7 +1561,7 @@ export default function DeptSharedCalendar() {
           >
             ‹
           </button>
-          <p className="text-xs font-medium text-slate-800 tabular-nums min-w-[5.5rem] text-center">
+          <p className="text-[16px] font-semibold text-slate-900 tabular-nums leading-tight min-w-[5.5rem] text-center">
             {viewYear}.{pad2(viewMonth)}
           </p>
           <button
@@ -1555,7 +1619,7 @@ export default function DeptSharedCalendar() {
               }}
               className="h-7 px-2.5 bg-emerald-50 text-emerald-700 text-[10px] font-medium hover:bg-emerald-100"
             >
-              엑셀
+              ⬇ 엑셀
             </button>
           </div>
         </div>
@@ -1770,10 +1834,10 @@ export default function DeptSharedCalendar() {
 
       {/* Detail — 시간 타임라인 */}
       <div className="min-w-0 min-h-0 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
-        <div className="px-4 py-2.5 min-h-[3.25rem] border-b border-sky-100 bg-sky-50 flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className="px-4 py-2.5 min-h-[3.25rem] border-b border-sky-200/70 bg-sky-100/70 flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div className="min-w-0 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
             <p className="text-[10px] font-medium text-slate-500 uppercase tracking-widest leading-none">
-              Detail
+              상세 일정
             </p>
             <p className="text-[16px] font-semibold text-slate-900 tabular-nums leading-tight">
               {formatDotDate(selectedDate)}
@@ -1821,7 +1885,7 @@ export default function DeptSharedCalendar() {
                 }}
                 className="h-7 px-2.5 bg-emerald-50 text-emerald-700 text-[10px] font-medium hover:bg-emerald-100"
               >
-                엑셀
+                ⬇ 엑셀
               </button>
             </div>
             <button
@@ -1855,7 +1919,9 @@ export default function DeptSharedCalendar() {
                   key={ev.id}
                   type="button"
                   onClick={() => openEdit(ev)}
-                  className="w-full text-left flex items-start gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-2 hover:border-indigo-200 hover:bg-indigo-50/40 transition-colors"
+                  className={`w-full text-left flex items-start gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-2 hover:border-indigo-200 hover:bg-indigo-50/40 transition-colors ${
+                    flashEventId === ev.id ? 'ring-2 ring-amber-400 ring-offset-1' : ''
+                  }`}
                 >
                   <span
                     className="mt-1 w-2 h-2 rounded-full shrink-0"
@@ -1945,7 +2011,9 @@ export default function DeptSharedCalendar() {
                       e.stopPropagation();
                       openEdit(span.ev);
                     }}
-                    className="absolute pointer-events-auto text-left rounded-md border border-slate-200/80 px-2 py-1 hover:border-indigo-300 transition-colors shadow-sm overflow-hidden z-[1]"
+                    className={`absolute pointer-events-auto text-left rounded-md border border-slate-200/80 px-2 py-1 hover:border-indigo-300 transition-colors shadow-sm overflow-hidden z-[1] ${
+                      flashEventId === span.ev.id ? 'ring-2 ring-amber-400 ring-offset-1' : ''
+                    }`}
                     style={{
                       top,
                       height,
@@ -2264,7 +2332,10 @@ export default function DeptSharedCalendar() {
                     삭제
                   </button>
                 ) : (
-                  <span />
+                  <span className="inline-flex items-center gap-1.5 self-center min-w-0 rounded-lg bg-indigo-50 border border-indigo-100 px-2.5 py-1.5 text-[11px] text-indigo-700">
+                    <span aria-hidden>👤</span>
+                    <span className="truncate font-semibold">{myName || '-'}</span>
+                  </span>
                 )}
                 <div className="flex gap-2">
                   <button

@@ -153,7 +153,42 @@ async function listEvents(unitId: string, from: string, to: string): Promise<Cal
   );
 }
 
-/** GET ?from=YYYY-MM-DD&to=YYYY-MM-DD — 본인 소속(unit) 일정만 */
+const SEARCH_LIMIT = 200;
+
+/** 제목(달력)·상세(Detail)·장소·참석자·등록자 키워드 검색 — 기간 무관 */
+async function searchEvents(
+  unitId: string,
+  keyword: string,
+  from: string,
+  to: string
+): Promise<CalRow[]> {
+  await ensureDetailColumns();
+  const escaped = keyword.replace(/[\\%_]/g, (c) => `\\${c}`);
+  const pattern = `%${escaped}%`;
+  return prisma.$queryRawUnsafe<CalRow[]>(
+    `SELECT ${SELECT_COLS}
+     FROM "MarketingDeptCalendarEvent"
+     WHERE unit_id = $1
+       AND ($3::text = '' OR COALESCE(end_date, start_date) >= $3::text)
+       AND ($4::text = '' OR start_date <= $4::text)
+       AND (
+         title ILIKE $2
+         OR COALESCE(note, '') ILIKE $2
+         OR COALESCE(location, '') ILIKE $2
+         OR COALESCE(attendees, '') ILIKE $2
+         OR COALESCE(time_text, '') ILIKE $2
+         OR COALESCE(creator_name, '') ILIKE $2
+       )
+     ORDER BY start_date DESC, "createdAt" DESC
+     LIMIT ${SEARCH_LIMIT}`,
+    unitId,
+    pattern,
+    from,
+    to
+  );
+}
+
+/** GET ?from=YYYY-MM-DD&to=YYYY-MM-DD — 본인 소속(unit) 일정만 · ?q= 키워드 검색 */
 export async function GET(req: Request) {
   let auth;
   try {
@@ -169,6 +204,22 @@ export async function GET(req: Request) {
     }
 
     const { searchParams } = new URL(req.url);
+    const q = String(searchParams.get('q') || '').trim().slice(0, 100);
+    if (q) {
+      const rawFrom = String(searchParams.get('from') || '').trim();
+      const rawTo = String(searchParams.get('to') || '').trim();
+      const searchFrom = YMD_RE.test(rawFrom) ? rawFrom : '';
+      const searchTo = YMD_RE.test(rawTo) ? rawTo : '';
+      const events = await searchEvents(unitId, q, searchFrom, searchTo);
+      return NextResponse.json({
+        unitId,
+        unitName,
+        q,
+        events,
+        limited: events.length >= SEARCH_LIMIT,
+      });
+    }
+
     const from = normalizeYmd(searchParams.get('from'), getKSTDateString() || '');
     const to = normalizeYmd(searchParams.get('to'), from);
     if (!from || !to) {
@@ -179,6 +230,7 @@ export async function GET(req: Request) {
     return NextResponse.json({
       unitId,
       unitName,
+      myName: String(auth.user.name || '').trim(),
       events,
     });
   } catch (error: unknown) {

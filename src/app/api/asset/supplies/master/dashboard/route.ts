@@ -21,6 +21,7 @@ import {
   withSupplyStockLocked,
 } from '@/utils/supplyStockLock';
 import { SUPPLY_REQUEST_PENDING_STATUSES } from '@/utils/supplyRequestStatus';
+import { isEditSpecialOnPath } from '@/lib/permission-utils';
 
 function resolveOwnerDepts(body: any, unitsList: any[] | undefined): string[] {
   if (Array.isArray(body?.owner_depts)) {
@@ -400,8 +401,12 @@ export async function PATCH(req: Request) {
       vendor: undefined,
     });
 
-    const canDirectStock =
+    // 잠금 후 강제보정: LV_1 · interface Edit Special(Master·Task Editor)
+    const canForceStock =
       auth.permission?.myRole === 'LV_1' ||
+      isEditSpecialOnPath(auth.user as any, MENU_PATH, auth.allMenus || []);
+    const canDirectStock =
+      canForceStock ||
       !isSupplyDirectStockLocked({
         is_published: existing.is_published,
         description: existing.description,
@@ -413,7 +418,7 @@ export async function PATCH(req: Request) {
       data: {
         name,
         unit_price: cleanNum(body.unit_price) || existing.unit_price || 0,
-        // 현재고: 미게시·이력 없음 Edit 허용 · 잠금 후 LV_1만 · 평소는 입고 API
+        // 현재고: 미게시·이력 없음 Edit 허용 · 잠금 후 LV_1·Edit Special만 · 평소는 입고 API
         ...(body.current_stock !== undefined && canDirectStock
           ? { current_stock: Math.max(0, Math.floor(cleanNum(body.current_stock))) }
           : {}),
