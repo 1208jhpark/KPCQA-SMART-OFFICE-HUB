@@ -10,6 +10,8 @@ import {
   getSupplyIssueUnits,
   listSupplyIssueUnitOptions,
   toBaseIssueQty,
+  defaultSupplyIssueUnit,
+  supplyIssueQtyLines,
 } from '@/utils/supplyIssueUnits';
 
 const MENU_PATH = '/asset/supplies/inventory';
@@ -136,9 +138,8 @@ export default function InventoryModule() {
     if (!canApply) {
       return alert('신청 권한이 없습니다.\nadmin/interface에서 해당 메뉴 Edit 권한을 확인하세요.');
     }
-    const units = getSupplyIssueUnits(item.description);
     setSelectedItem(item);
-    setReqForm({ qty: 1, note: '', issue_unit: units.s_unit });
+    setReqForm({ qty: 1, note: '', issue_unit: defaultSupplyIssueUnit(item.description) });
   };
      
   const handleRequestSubmit = async () => {
@@ -149,7 +150,7 @@ export default function InventoryModule() {
     const qty = typeof reqForm.qty === 'number' ? reqForm.qty : NaN;
     if (!Number.isInteger(qty) || qty <= 0) return alert('신청 수량은 1 이상의 정수만 가능합니다.');
     const issueUnit =
-      String(reqForm.issue_unit || '').trim() || getSupplyIssueUnits(selectedItem.description).s_unit;
+      String(reqForm.issue_unit || '').trim() || defaultSupplyIssueUnit(selectedItem.description);
     const converted = toBaseIssueQty(selectedItem.description, issueUnit, qty);
     if (converted.error) return alert(converted.error);
     const baseQty = converted.baseQty;
@@ -186,7 +187,7 @@ export default function InventoryModule() {
         const units = getSupplyIssueUnits(fresh.description);
         const stockNow = Number(fresh.current_stock) || 0;
         setReqForm((f) => {
-          const unit = String(f.issue_unit || '').trim() || units.s_unit;
+          const unit = String(f.issue_unit || '').trim() || defaultSupplyIssueUnit(fresh.description);
           const max =
             unit === units.s_unit_2 && units.s_unit_2_ratio >= 1
               ? Math.floor(stockNow / units.s_unit_2_ratio)
@@ -310,7 +311,6 @@ export default function InventoryModule() {
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-8 gap-4">
               {filteredItems.map(item => {
                 const issueUnits = getSupplyIssueUnits(item.description);
-                const rUnit = issueUnits.s_unit;
                 let publishNote = '';
                 try {
                   const ext = item.description ? JSON.parse(item.description) : {};
@@ -318,7 +318,10 @@ export default function InventoryModule() {
                 } catch (e) {}
      
                 const currentStock = Number(item.current_stock) || 0;
-                const isOut = currentStock <= 0;
+                // 대기준만 지급하는 품목은 1대기준 미만이면 신청 불가
+                const isOut = issueUnits.issue_s
+                  ? currentStock <= 0
+                  : currentStock < Math.max(1, issueUnits.s_unit_2_ratio);
                 const applyDisabled = isOut || !canApply;
           
                 return (
@@ -342,7 +345,7 @@ export default function InventoryModule() {
                     </div>
                     
                     <div className="p-3 flex flex-col flex-1">
-                      <h3 className={`text-[12px] font-medium leading-tight mb-1 line-clamp-2 h-[34px] ${isOut ? 'text-slate-400 line-through' : 'text-slate-800'}`} title={item.name}>{item.name}</h3>
+                      <h3 className={`text-[12px] font-medium leading-tight mb-1 line-clamp-2 h-[34px] ${isOut ? 'text-slate-400' : 'text-slate-800'}`} title={item.name}>{item.name}</h3>
                       <span
                         className="text-[9px] text-slate-400 font-bold mb-3 truncate normal-case tracking-normal"
                         title={publishNote || undefined}
@@ -351,10 +354,16 @@ export default function InventoryModule() {
                       </span>
                       
                       <div className="mt-auto flex flex-col gap-2 pt-3 border-t border-slate-50">
-                        <div className="flex justify-between items-center">
-                          <span className="text-[10px] font-medium text-slate-400">현재고</span>
-                          <span className={`font-mono font-medium text-[12px] leading-none ${isOut ? 'text-slate-400' : 'text-indigo-600'}`}>
-                            {currentStock.toLocaleString()}{rUnit && <span className="font-sans text-[12px] text-slate-500 ml-0.5">{rUnit}</span>}
+                        <div className="flex justify-between items-start gap-2">
+                          <span className="shrink-0 whitespace-nowrap text-[11px] font-medium text-slate-500">현재고</span>
+                          <span
+                            className={`flex flex-col items-end gap-0.5 text-[12px] font-medium leading-tight tabular-nums ${
+                              isOut ? 'text-slate-400' : 'text-slate-900'
+                            }`}
+                          >
+                            {supplyIssueQtyLines(item.description, currentStock).map((line) => (
+                              <span key={line}>{line}</span>
+                            ))}
                           </span>
                         </div>
                         <button 
@@ -364,7 +373,7 @@ export default function InventoryModule() {
                             applyDisabled ? 'bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200' : 'bg-blue-600 text-white hover:bg-blue-700 active:scale-95'
                           }`}
                         >
-                          {isOut ? '불가' : !canApply ? '권한없음' : '센터로 지급요청'}
+                          {isOut ? '품절' : !canApply ? '권한없음' : '센터로 지급요청'}
                         </button>
                       </div>
                     </div>
@@ -379,7 +388,7 @@ export default function InventoryModule() {
       {selectedItem && canApply && (() => {
         const issueUnits = getSupplyIssueUnits(selectedItem.description);
         const unitOpts = listSupplyIssueUnitOptions(selectedItem.description);
-        const selectedUnit = reqForm.issue_unit || issueUnits.s_unit;
+        const selectedUnit = reqForm.issue_unit || unitOpts[0];
         const stock = Number(selectedItem.current_stock) || 0;
         // 보조단위: 환산비보다 재고가 적으면 0 (1로 올리면 서버에서만 거절됨)
         const maxByUnit =
@@ -426,9 +435,13 @@ export default function InventoryModule() {
                     <span className="text-[12px] font-normal text-[#666666]">물품명</span>
                     <span className="text-[13px] font-medium text-[#222222] leading-tight">{selectedItem.name}</span>
                   </div>
-                  <div className="grid grid-cols-[90px_1fr] gap-2 py-2 border-b border-slate-100 items-center">
+                  <div className="grid grid-cols-[90px_1fr] gap-2 py-2 border-b border-slate-100 items-start">
                     <span className="text-[12px] font-normal text-[#666666]">현재고</span>
-                    <span className="text-[13px] font-mono font-medium text-[#222222]">{stock.toLocaleString()} <span className="text-[11px] font-sans font-normal text-[#666666] ml-1">{issueUnits.s_unit}</span></span>
+                    <span className="flex flex-col gap-0.5 text-[13px] font-medium text-slate-900 leading-tight tabular-nums">
+                      {supplyIssueQtyLines(selectedItem.description, stock).map((line) => (
+                        <span key={line}>{line}</span>
+                      ))}
+                    </span>
                   </div>
                   {unitOpts.length > 1 ? (
                     <div className="grid grid-cols-[90px_1fr] items-center gap-2 py-2 border-b border-slate-100">

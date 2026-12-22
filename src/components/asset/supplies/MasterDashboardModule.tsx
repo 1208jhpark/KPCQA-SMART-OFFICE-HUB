@@ -12,6 +12,8 @@ import { isSupplyDirectStockLocked, withSupplyStockLocked } from '@/utils/supply
 import {
   formatSupplyIssueUnitsLabel,
   getSupplyIssueUnits,
+  splitSupplyQty,
+  formatSupplyQty,
 } from '@/utils/supplyIssueUnits';
 import LoadingState from '@/components/common/LoadingState';
 import DeptAssigneeLine, { useDeptAssignees } from '@/components/common/DeptAssigneeLine';
@@ -281,9 +283,15 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
       name: supplyOptions[0]?.label || '',
       current_stock: 0,
       alert_qty: 0,
+      cs_l: '0',
+      cs_s: '0',
+      aq_l: '0',
+      aq_s: '0',
       r_unit: unitOptions[0]?.label || 'EA',
       r_unit_2: '',
       r_unit_2_ratio: '1',
+      r_unit_issue: true,
+      r_unit_2_issue: true,
       owner_depts: defaultOwner ? [defaultOwner] : [],
       owner_unit_ids: defaultId ? [defaultId] : [],
       note: '',
@@ -332,18 +340,24 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
     const ownerIds = parseSupplyOwnerUnitIds(item.owner_unit_ids);
     const stockLocked = isSupplyDirectStockLocked(item);
     const issueUnits = getSupplyIssueUnits(ext);
+    const alertQty = Number.isFinite(Number(item.alert_qty)) ? Number(item.alert_qty) : 0;
+    const csSplit = splitSupplyQty(ext, Number(item.current_stock) || 0);
+    const aqSplit = splitSupplyQty(ext, alertQty);
     setEditModal({
       isNew: false,
       id: item.id,
       name: item.name,
       current_stock: Number(item.current_stock),
-      alert_qty: (() => {
-        const aq = Number(item.alert_qty);
-        return Number.isFinite(aq) ? aq : 0;
-      })(),
+      alert_qty: alertQty,
+      cs_l: String(csSplit.large),
+      cs_s: String(csSplit.small),
+      aq_l: String(aqSplit.large),
+      aq_s: String(aqSplit.small),
       r_unit: issueUnits.s_unit,
       r_unit_2: issueUnits.s_unit_2,
       r_unit_2_ratio: String(issueUnits.s_unit_2_ratio || 1),
+      r_unit_issue: issueUnits.issue_s,
+      r_unit_2_issue: issueUnits.s_unit_2 ? issueUnits.issue_2 : true,
       owner_depts: owners.length ? owners : (topOrgName ? [topOrgName] : []),
       owner_unit_ids: ownerIds.length
         ? ownerIds
@@ -361,6 +375,73 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
     });
   };
      
+  /** 현재고·알람 입력 — "[소] 장 / [대] 박스" (대기준 없으면 소기준 1칸) */
+  const renderSplitQtyInputs = (lKey: string, sKey: string, tone: string) => {
+    if (!editModal) return null;
+    const hasLarge = Boolean(String(editModal.r_unit_2 || '').trim());
+    const inputCls = `w-full min-w-0 p-2.5 bg-white border rounded-xl text-xs font-black outline-none shadow-sm text-right ${tone}`;
+    const numInput = (key: string) => (
+      <input
+        type="number"
+        min="0"
+        step={1}
+        required
+        value={editModal[key] ?? '0'}
+        onChange={(e) => setEditModal({ ...editModal, [key]: e.target.value })}
+        onFocus={(e) => e.target.select()}
+        className={inputCls}
+      />
+    );
+    return (
+      <div className="flex items-center gap-1.5">
+        <div className="flex-1 flex items-center gap-1">
+          {numInput(sKey)}
+          <span className="text-[11px] font-bold text-slate-500 whitespace-nowrap">{editModal.r_unit || '소기준'}</span>
+        </div>
+        {hasLarge ? (
+          <>
+            <span className="text-slate-300 font-bold">/</span>
+            <div className="flex-1 flex items-center gap-1">
+              {numInput(lKey)}
+              <span className="text-[11px] font-bold text-slate-500 whitespace-nowrap">{editModal.r_unit_2}</span>
+            </div>
+          </>
+        ) : null}
+      </div>
+    );
+  };
+
+  /** 대기준 변경 — 없음으로 바꾸면 대기준 입력분을 소기준 개수로 합쳐 재고 손실 방지 */
+  const changeUnit2 = (value: string) => {
+    if (value) return setEditModal({ ...editModal, r_unit_2: value });
+    const ratio = Math.max(1, Math.floor(Number(editModal.r_unit_2_ratio) || 1));
+    const fold = (l: unknown, s: unknown) =>
+      String(
+        Math.max(0, Math.floor(Number(s) || 0)) + Math.max(0, Math.floor(Number(l) || 0)) * ratio
+      );
+    setEditModal({
+      ...editModal,
+      r_unit_2: '',
+      r_unit_2_ratio: '1',
+      cs_s: fold(editModal.cs_l, editModal.cs_s),
+      cs_l: '0',
+      aq_s: fold(editModal.aq_l, editModal.aq_s),
+      aq_l: '0',
+    });
+  };
+
+  /** 지급기준 — 소기준/대기준 줄 맨 앞 체크박스 */
+  const issueCheckbox = (key: 'r_unit_issue' | 'r_unit_2_issue', disabled: boolean) => (
+    <input
+      type="checkbox"
+      disabled={disabled}
+      checked={!disabled && editModal?.[key] !== false}
+      onChange={(e) => setEditModal({ ...editModal, [key]: e.target.checked })}
+      title={disabled ? '단위를 먼저 선택하세요' : '사용자 지급(신청) 단위로 사용'}
+      className="w-4 h-4 accent-rose-600 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+    />
+  );
+
   const handleImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
@@ -387,15 +468,24 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
     const ratio = Math.floor(Number(editModal.r_unit_2_ratio) || 0);
     if (sUnit2) {
       if (sUnit2 === sUnit) return alert('보조 지급단위는 기본 단위와 달라야 합니다.');
-      if (ratio < 1) return alert('보조 단위 환산은 1 이상이어야 합니다. (예: 1박스 = 500장)');
+      if (ratio < 1) return alert('대기준 환산은 1 이상이어야 합니다. (예: 1박스 = 500장)');
     }
+    const issueS = editModal.r_unit_issue !== false;
+    const issue2 = Boolean(sUnit2) && editModal.r_unit_2_issue !== false;
+    if (!issueS && !issue2) return alert('사용자 지급단위를 1개 이상 선택해 주세요.');
+    // 입력은 대기준+소기준, 저장은 소기준 개수
+    const toBase = (l: unknown, s: unknown) =>
+      Math.max(0, Math.floor(Number(s) || 0)) +
+      (sUnit2 ? Math.max(0, Math.floor(Number(l) || 0)) * ratio : 0);
     const canEditStock = Boolean(editModal.isNew || editModal.canEditStock || canForceStock);
     const payload = {
       ...(editModal.isNew ? {} : { id: editModal.id.trim() }),
       name: editModal.name,
       // 신규·최초게시 전·강제보정 권한자만 현재고 전송 (잠금 후 평소는 입고 API)
-      ...(canEditStock ? { current_stock: Number(editModal.current_stock) || 0 } : {}),
-      alert_qty: Number(editModal.alert_qty) || 0,
+      ...(canEditStock ? { current_stock: toBase(editModal.cs_l, editModal.cs_s) } : {}),
+      alert_qty: toBase(editModal.aq_l, editModal.aq_s),
+      s_unit_issue: issueS,
+      s_unit_2_issue: issue2,
       category: '소모품',
       owner_depts: ownerDepts,
       owner_unit_ids: Array.isArray(editModal.owner_unit_ids)
@@ -433,21 +523,32 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
     }
   };
      
-  // 입고수량 × 환산수량(지급/입고) = 재고 반영(지급단위) — 금액·구입처는 production 정산 영역
+  const stockInTotal = (m: any) => {
+    if (!m) return 0;
+    const ratio = Math.floor(Number(m.ratio) || 0);
+    const l = m.l_unit && ratio >= 1 ? Math.max(0, Math.floor(Number(m.in_l) || 0)) : 0;
+    return l * ratio + Math.max(0, Math.floor(Number(m.in_s) || 0));
+  };
+
+  // 입고 = 대기준 × 환산 + 소기준 → 재고(소기준) 반영 — 금액·구입처는 production 정산 영역
   const handleStockInSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canEdit) return alertNoEditPermission();
-    const pQty = Math.floor(Number(stockInModal.qty) || 0);
-    const linkQty = Math.floor(Number(stockInModal.link_qty) || 0);
-    const pUnit = String(stockInModal.p_unit || '').trim();
     const sUnit = String(stockInModal.s_unit || '').trim();
-     
-    if (pQty <= 0) return alert('입고 수량을 1개 이상 입력하세요.');
-    if (!pUnit) return alert('입고 단위를 선택하세요.');
-    if (linkQty <= 0) return alert('환산수량 (지급/입고)을 1 이상 입력하세요.');
-    
-    const stockQty = pQty * linkQty;
-     
+    const lUnit = String(stockInModal.l_unit || '').trim();
+    const ratio = Math.floor(Number(stockInModal.ratio) || 0);
+    const inL = lUnit && ratio >= 1 ? Math.max(0, Math.floor(Number(stockInModal.in_l) || 0)) : 0;
+    const inS = Math.max(0, Math.floor(Number(stockInModal.in_s) || 0));
+    const stockQty = stockInTotal(stockInModal);
+
+    if (stockQty <= 0) return alert('입고 수량을 1 이상 입력하세요.');
+
+    // 입고대장 엑셀 호환 — 한 단위만 입력했으면 그 단위, 혼합이면 소기준 합계
+    const onlyLarge = inL > 0 && inS === 0;
+    const pQty = onlyLarge ? inL : stockQty;
+    const pUnit = onlyLarge ? lUnit : sUnit;
+    const linkQty = onlyLarge ? ratio : 1;
+
     const payload = {
       action: 'stock_in',
       item_id: stockInModal.id,
@@ -455,6 +556,9 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
       p_unit: pUnit,
       link_qty: linkQty,
       s_unit: sUnit,
+      in_l: inL,
+      in_s: inS,
+      l_unit: lUnit || undefined,
       qty: stockQty,
       unit_price: 0,
       total_price: 0,
@@ -471,7 +575,7 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
       });
      
       if (res.ok) {
-        alert(`✅ 서버 입고 처리 완료!\n재고가 +${stockQty.toLocaleString()}${sUnit ? ` ${sUnit}` : ''} 증가했습니다.\n(입고 ${pQty.toLocaleString()} ${pUnit} × ${linkQty.toLocaleString()})`);
+        alert(`✅ 서버 입고 처리 완료!\n재고가 +${stockQty.toLocaleString()}${sUnit ? ` ${sUnit}` : ''} 증가했습니다.`);
         setStockInModal(null);
         fetchDashboardData();
       } else {
@@ -730,14 +834,14 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
           <table className="w-full text-left border-collapse table-fixed">
             <colgroup>
               <col className="w-[3%]" />
-              <col className="w-[18%]" />
-              <col className="w-[8%]" />
-              <col className="w-[7%]" />
-              <col className="w-[8%]" />
-              <col className="w-[22%]" />
-              <col className="w-[7%]" />
+              <col className="w-[17%]" />
+              <col className="w-[13%]" />
+              <col className="w-[13%]" />
+              <col className="w-[13%]" />
+              <col className="w-[13%]" />
               <col className="w-[9%]" />
-              <col className="w-[18%]" />
+              <col className="w-[8%]" />
+              <col className="w-[11%]" />
             </colgroup>
             <thead className="bg-slate-100 text-slate-700 text-[11px] font-black uppercase tracking-widest border-b border-slate-200">
               <tr>
@@ -748,8 +852,8 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
                 <th className="h-12 px-1 text-center whitespace-nowrap bg-blue-50/60">재고 상태</th>
                 <th className="h-12 px-2 text-left bg-blue-50/60">관리 비고</th>
                 <th className="h-12 px-1 text-center whitespace-nowrap text-amber-700 border-l border-slate-300 bg-amber-50/60">지급단위</th>
-                <th className="h-12 px-1 text-center whitespace-nowrap text-amber-700 bg-amber-50/60">소모품신청 물품게시(Edit)</th>
-                <th className="h-12 pr-3 pl-2 text-center whitespace-nowrap border-l border-slate-300">
+                <th className="h-12 px-1 text-center break-keep leading-tight text-amber-700 bg-amber-50/60">소모품신청 물품게시(Edit)</th>
+                <th className="h-12 px-1.5 text-center whitespace-nowrap border-l border-slate-300">
                   <span className="inline-flex items-center justify-center gap-0.5">
                     관리액션(Edit)
                     <span
@@ -782,17 +886,6 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
                   const isDanger = currentStock > 0 && currentStock <= safeStock;
                   const isOut = currentStock === 0;
                   const isPublished = item.is_published !== false;
-
-                  const lastPurchase = item.purchases?.[0] || {};
-                  let lastPUnit = unitOptions[0]?.label || 'BOX';
-                  let lastLinkQty = 1;
-                  try {
-                    if (lastPurchase.note) {
-                      const n = JSON.parse(lastPurchase.note);
-                      if (n.p_unit) lastPUnit = n.p_unit;
-                      if (Number(n.link_qty) > 0) lastLinkQty = Number(n.link_qty);
-                    }
-                  } catch {}
 
                   return (
                     <tr
@@ -831,16 +924,14 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
                         </div>
                       </td>
                       <td
-                        className={`px-2 text-center font-mono whitespace-nowrap tabular-nums border-l border-slate-200 bg-blue-50/20 ${
+                        className={`px-2 py-1 text-center break-keep leading-tight tabular-nums border-l border-slate-200 bg-blue-50/20 ${
                           isOut ? 'text-red-500' : isDanger ? 'text-orange-500' : 'text-blue-600'
                         }`}
                       >
-                        {formatNum(currentStock)}
-                        <span className="text-[11px] text-slate-400 font-medium ml-0.5">{baseUnit}</span>
+                        {formatSupplyQty(ext, currentStock)}
                       </td>
-                      <td className="px-2 text-center font-mono text-slate-500 tabular-nums whitespace-nowrap bg-blue-50/20">
-                        {safeStock}
-                        <span className="text-[11px] text-slate-400 font-medium ml-0.5">{baseUnit}</span>
+                      <td className="px-2 py-1 text-center text-slate-500 tabular-nums break-keep leading-tight bg-blue-50/20">
+                        {formatSupplyQty(ext, safeStock)}
                       </td>
                       <td className="px-2 text-center bg-blue-50/20">
                         <span
@@ -884,8 +975,8 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
                           {isPublished ? '게시내리기' : '게시올리기'}
                         </button>
                       </td>
-                      <td className="px-3 text-center border-l border-slate-200">
-                        <div className="flex w-full items-center justify-center gap-2 whitespace-nowrap">
+                      <td className="px-1.5 text-center border-l border-slate-200">
+                        <div className="flex w-full items-center justify-center gap-1 whitespace-nowrap">
                           <button
                             type="button"
                             onClick={() => {
@@ -893,10 +984,11 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
                               setStockInModal({
                                 id: item.id,
                                 name: item.name,
-                                qty: '',
-                                p_unit: lastPUnit,
-                                link_qty: lastLinkQty,
+                                in_l: '',
+                                in_s: '',
                                 s_unit: baseUnit,
+                                l_unit: issueUnits.s_unit_2,
+                                ratio: issueUnits.s_unit_2_ratio,
                                 stock_in_date: getKSTDateString(),
                               });
                             }}
@@ -1012,8 +1104,8 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
       {/* ✏️ 신규 등록/수정 모달 */}
       {editModal && canEdit && (
         <div className="fixed inset-0 z-[500] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200">
-          <div className="bg-white w-full max-w-2xl border border-slate-200 shadow-2xl rounded-2xl overflow-hidden animate-in slide-in-from-bottom-8">
-            <div className="flex items-center justify-between gap-3 px-6 pt-5 pb-3 border-b border-slate-200 bg-white">
+          <div className="bg-white w-full max-w-5xl max-h-[94vh] flex flex-col border border-slate-200 shadow-2xl rounded-2xl overflow-hidden animate-in slide-in-from-bottom-8">
+            <div className="flex items-center justify-between gap-3 px-6 pt-4 pb-3 border-b border-slate-200 bg-white shrink-0">
               <h3 className="text-base font-black text-slate-900 tracking-wide">
                 {editModal.isNew ? '✨ 신규 소모품 마스터 등록' : '✏️ 소모품 정보 수정'}
               </h3>
@@ -1026,9 +1118,12 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
               </button>
             </div>
      
-            <form onSubmit={handleSaveSubmit} className="p-6 bg-slate-50 flex gap-8">
-              <div className="w-1/3 flex flex-col gap-2">
-                <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest text-center">상품 이미지</label>
+            <form
+              onSubmit={handleSaveSubmit}
+              className="p-5 bg-slate-50 grid grid-cols-[160px_minmax(0,1fr)_minmax(0,1.15fr)] gap-5 overflow-y-auto"
+            >
+              <div className="flex flex-col gap-2 row-span-2">
+                <label className="text-[12px] font-black text-slate-900 tracking-wide text-center">상품 이미지</label>
                 <div 
                   onClick={() => fileInputRef.current?.click()}
                   className="w-full aspect-square border-2 border-dashed border-slate-300 rounded-2xl bg-white hover:bg-slate-50 transition-colors flex items-center justify-center cursor-pointer overflow-hidden relative group"
@@ -1049,12 +1144,12 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
                 {editModal.image_url && (
                   <button type="button" onClick={() => setEditModal({...editModal, image_url: ''})} className="mt-1 text-[10px] text-red-500 font-bold hover:underline">사진 지우기</button>
                 )}
-                <p className="text-[8px] text-slate-400 text-center mt-2">최대 2MB 업로드 가능</p>
+                <p className="text-[8px] text-slate-400 text-center mt-1">최대 2MB 업로드 가능</p>
               </div>
      
-              <div className="w-2/3 space-y-4">
+              <div className="min-w-0">
                 <div>
-                  <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest block mb-1.5">품목명 (Master)</label>
+                  <label className="text-[12px] font-black text-slate-900 tracking-wide block mb-1.5">품목명 (Master)</label>
                   {supplyOptions.length > 0 ? (
                     <select required value={editModal.name} onChange={(e) => setEditModal({...editModal, name: e.target.value})} className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs font-black text-indigo-700 outline-none focus:border-indigo-500 shadow-sm">
                       <option value="">품목 선택</option>
@@ -1064,12 +1159,25 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
                     <input type="text" required value={editModal.name} onChange={(e) => setEditModal({...editModal, name: e.target.value})} className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs font-black text-slate-900 outline-none shadow-sm" placeholder="직접 입력" />
                   )}
                 </div>
+              </div>
 
+              <div className="min-w-0">
+                <label className="text-[12px] font-black text-slate-900 tracking-wide block mb-1.5">게시물 보조문구 (필요시)</label>
+                <input
+                  type="text"
+                  value={editModal.publish_note || ''}
+                  onChange={(e) => setEditModal({ ...editModal, publish_note: e.target.value })}
+                  className="w-full p-2.5 bg-white border border-indigo-100 rounded-xl text-[11px] font-bold text-slate-700 outline-none focus:border-indigo-500 shadow-sm"
+                  placeholder="비품 청구 리스트에 노출될 짧은 설명 (선택)"
+                />
+              </div>
+
+              <div className="space-y-3 min-w-0">
                 <div>
-                  <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest block mb-1.5">
+                  <label className="text-[12px] font-black text-slate-900 tracking-wide block mb-1.5">
                     물품소속 (신청 가능 조직 · 복수 선택)
                   </label>
-                  <div className="max-h-40 overflow-y-auto rounded-xl border border-slate-200 bg-white p-2.5 space-y-1.5 shadow-sm">
+                  <div className="max-h-44 overflow-y-auto rounded-xl border border-slate-200 bg-white p-2 space-y-1 shadow-sm">
                     {ownerDeptUnits.length === 0 ? (
                       <p className="text-[10px] font-bold text-slate-400 px-1 py-2">조직 목록이 없습니다.</p>
                     ) : (
@@ -1122,28 +1230,54 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
                           </label>
                         ))}
                   </div>
-                  <p className="text-[9px] text-slate-500 font-bold mt-1.5 leading-tight">
-                    admin/units 순서 · 예: 본부 2곳만 체크하면 해당 조직(스코프)만 inventory에 노출
-                  </p>
                 </div>
-     
-                <div className="bg-rose-50 p-3 rounded-xl border border-rose-200 space-y-2.5">
-                  <label className="text-[10px] font-black text-rose-700 uppercase tracking-widest block">
-                    사용자에게 지급단위 설정
-                    <span className="ml-1.5 normal-case tracking-normal text-rose-500/90 font-bold">
-                      (최대 2개)
+
+                <div>
+                  <label className="text-[12px] font-black text-slate-900 tracking-wide block mb-1.5">관리 비고 (Note)</label>
+                  <input
+                    type="text" value={editModal.note} onChange={(e) => setEditModal({...editModal, note: e.target.value})}
+                    className="w-full p-2 bg-white border border-slate-200 rounded-xl text-[11px] font-bold text-slate-700 outline-none focus:border-indigo-500 shadow-sm"
+                    placeholder="특이사항 메모 (선택 · 마스터 관리용)"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-3 min-w-0">
+                <div className="bg-emerald-50 p-3 rounded-xl border border-emerald-200 space-y-2">
+                  <label className="text-[12px] font-black text-slate-900 tracking-wide block">
+                    입고단위 설정
+                    <span className="ml-1.5 normal-case tracking-normal text-emerald-600 font-bold">
+                      (재고 관리 기준 · 소기준 · 대기준)
                     </span>
                   </label>
-                  <div>
-                    <p className="text-[10px] font-bold text-rose-600 mb-1">
-                      ① 기본 단위 <span className="text-rose-400 font-medium">(재고·알람 기준)</span>
-                    </p>
+                  <div className="grid grid-cols-[4rem_4.5rem_minmax(0,1fr)] gap-x-2 items-center">
+                    <span className="text-[12px] font-bold text-slate-900 whitespace-nowrap">① 소기준</span>
+                    {editModal.r_unit_2 ? (
+                      <input
+                        type="number"
+                        min={1}
+                        value={editModal.r_unit_2_ratio ?? ''}
+                        onChange={(e) =>
+                          setEditModal({ ...editModal, r_unit_2_ratio: e.target.value })
+                        }
+                        onFocus={(e) => e.target.select()}
+                        onBlur={() => {
+                          if (Math.floor(Number(editModal.r_unit_2_ratio) || 0) < 1) {
+                            setEditModal({ ...editModal, r_unit_2_ratio: '1' });
+                          }
+                        }}
+                        title={`1${editModal.r_unit_2} 안의 ${editModal.r_unit || '소기준'} 수량`}
+                        className="w-full p-2 bg-white border border-emerald-300 rounded-lg text-[12px] font-black text-slate-900 outline-none text-right focus:border-emerald-500 shadow-sm"
+                      />
+                    ) : (
+                      <span />
+                    )}
                     {unitOptions.length > 0 ? (
                       <select
                         required
                         value={editModal.r_unit}
                         onChange={(e) => setEditModal({ ...editModal, r_unit: e.target.value })}
-                        className="w-full p-2.5 bg-white border border-rose-300 rounded-lg text-[11px] font-black text-slate-700 outline-none focus:border-rose-500 shadow-sm"
+                        className="w-full min-w-0 p-2 bg-white border border-emerald-300 rounded-lg text-[11px] font-black text-slate-700 outline-none focus:border-emerald-500 shadow-sm"
                       >
                         {unitOptions.map((opt: any) => (
                           <option key={opt.id} value={opt.label}>
@@ -1157,36 +1291,32 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
                         required
                         value={editModal.r_unit}
                         onChange={(e) => setEditModal({ ...editModal, r_unit: e.target.value })}
-                        className="w-full p-2.5 bg-white border border-rose-300 rounded-lg text-[11px] font-black text-slate-900 outline-none shadow-sm"
+                        className="w-full min-w-0 p-2 bg-white border border-emerald-300 rounded-lg text-[11px] font-black text-slate-900 outline-none shadow-sm"
                         placeholder="예: 장, EA"
                       />
                     )}
                   </div>
-                  <div className="pt-1 border-t border-rose-200/80">
-                    <div className="flex items-center justify-between gap-2 mb-1">
-                      <p className="text-[10px] font-bold text-rose-600">
-                        ② 보조 단위 <span className="text-rose-400 font-medium">(선택 · 예: 박스)</span>
-                      </p>
-                      {editModal.r_unit_2 ? (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setEditModal({ ...editModal, r_unit_2: '', r_unit_2_ratio: '1' })
-                          }
-                          className="text-[10px] font-bold text-slate-500 hover:text-rose-600 underline underline-offset-2"
-                        >
-                          보조 단위 제거
-                        </button>
-                      ) : null}
-                    </div>
-                    <div className="grid grid-cols-[1fr_auto_minmax(4.5rem,5.5rem)_auto] gap-1.5 items-center">
+                  <div className="grid grid-cols-[4rem_4.5rem_minmax(0,1fr)] gap-x-2 items-center">
+                    <span className="text-[12px] font-bold text-slate-900 whitespace-nowrap">② 대기준</span>
+                    {editModal.r_unit_2 ? (
+                      <div className="w-full p-2 bg-slate-100 border border-slate-200 rounded-lg text-[12px] font-black text-slate-500 text-right select-none">
+                        1
+                      </div>
+                    ) : (
+                      <span />
+                    )}
+                    <div
+                      className={`grid gap-1.5 items-center min-w-0 ${
+                        editModal.r_unit_2
+                          ? 'grid-cols-[minmax(0,1fr)_auto]'
+                          : 'grid-cols-[minmax(0,1fr)]'
+                      }`}
+                    >
                       {unitOptions.length > 0 ? (
                         <select
                           value={editModal.r_unit_2 || ''}
-                          onChange={(e) =>
-                            setEditModal({ ...editModal, r_unit_2: e.target.value })
-                          }
-                          className="w-full min-w-0 p-2 bg-white border border-rose-300 rounded-lg text-[11px] font-black text-slate-700 outline-none focus:border-rose-500 shadow-sm"
+                          onChange={(e) => changeUnit2(e.target.value)}
+                          className="w-full min-w-0 p-2 bg-white border border-emerald-300 rounded-lg text-[11px] font-black text-slate-700 outline-none focus:border-emerald-500 shadow-sm"
                         >
                           <option value="">없음</option>
                           {unitOptions
@@ -1201,41 +1331,50 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
                         <input
                           type="text"
                           value={editModal.r_unit_2 || ''}
-                          onChange={(e) =>
-                            setEditModal({ ...editModal, r_unit_2: e.target.value })
-                          }
-                          className="w-full min-w-0 p-2 bg-white border border-rose-300 rounded-lg text-[11px] font-black text-slate-900 outline-none shadow-sm"
+                          onChange={(e) => changeUnit2(e.target.value)}
+                          className="w-full min-w-0 p-2 bg-white border border-emerald-300 rounded-lg text-[11px] font-black text-slate-900 outline-none shadow-sm"
                           placeholder="예: 박스"
                         />
                       )}
-                      <span className="text-[10px] font-bold text-rose-500 whitespace-nowrap">
-                        1{editModal.r_unit_2 || '보조'}=
-                      </span>
-                      <input
-                        type="number"
-                        min={1}
-                        disabled={!editModal.r_unit_2}
-                        value={editModal.r_unit_2_ratio || '1'}
-                        onChange={(e) =>
-                          setEditModal({ ...editModal, r_unit_2_ratio: e.target.value })
-                        }
-                        className="w-full p-2 bg-white border border-rose-300 rounded-lg text-[11px] font-black text-slate-800 outline-none text-right disabled:bg-slate-100 disabled:text-slate-400"
-                      />
-                      <span className="text-[10px] font-bold text-rose-600 whitespace-nowrap truncate max-w-[3.5rem]">
-                        {editModal.r_unit || '기본'}
-                      </span>
+                      {editModal.r_unit_2 ? (
+                        <button
+                          type="button"
+                          onClick={() => changeUnit2('')}
+                          title="대기준 제거"
+                          className="w-6 h-6 rounded-md text-[11px] font-black text-slate-400 hover:text-emerald-700 hover:bg-emerald-100"
+                        >
+                          ✕
+                        </button>
+                      ) : null}
                     </div>
                   </div>
-                  <p className="text-[9px] text-rose-600/90 font-bold leading-tight">
-                    현재고·알람은 ①기본 단위 기준입니다. 신청 시 ②보조 단위를 고르면 환산해 재고에서
-                    차감합니다. 입고단위는 입고 시 입력합니다.
-                  </p>
+                </div>
+
+                <div className="bg-rose-50 px-3 py-2.5 rounded-xl border border-rose-200 flex items-center gap-4 flex-wrap">
+                  <label className="text-[12px] font-black text-slate-900 tracking-wide">
+                    지급단위 설정
+                    <span className="ml-1.5 normal-case tracking-normal text-rose-500/90 font-bold">(사용자 신청 단위)</span>
+                  </label>
+                  {[
+                    { key: 'r_unit_issue' as const, unit: editModal.r_unit },
+                    { key: 'r_unit_2_issue' as const, unit: editModal.r_unit_2 },
+                  ].map((opt) => (
+                    <label
+                      key={opt.key}
+                      className={`inline-flex items-center gap-1.5 text-[12px] font-bold ${
+                        opt.unit ? 'text-slate-900 cursor-pointer' : 'text-slate-300'
+                      }`}
+                    >
+                      {issueCheckbox(opt.key, !opt.unit)}
+                      {opt.unit || (opt.key === 'r_unit_issue' ? '소기준' : '대기준 없음')}
+                    </label>
+                  ))}
                 </div>
      
-                <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-3">
                   <div>
-                    <label className="text-[10px] font-black text-blue-600 uppercase tracking-widest block mb-1.5">
-                      현재고 <span className="text-slate-400 normal-case tracking-normal">({editModal.r_unit || '지급단위'})</span>
+                    <label className="text-[12px] font-black text-slate-900 tracking-wide block mb-1.5">
+                      현재고
                       {!editModal.isNew && canForceStock && editModal.stockLocked && (
                         <span className="ml-1 text-amber-600 normal-case tracking-normal">(강제보정)</span>
                       )}
@@ -1245,14 +1384,7 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
                     </label>
                     {editModal.isNew || editModal.canEditStock || canForceStock ? (
                       <>
-                        <input
-                          type="number"
-                          min="0"
-                          required
-                          value={editModal.current_stock}
-                          onChange={(e) => setEditModal({ ...editModal, current_stock: e.target.value })}
-                          className="w-full p-2.5 bg-white border border-blue-200 rounded-xl text-xs font-black text-blue-600 outline-none focus:border-blue-500 shadow-sm text-right"
-                        />
+                        {renderSplitQtyInputs('cs_l', 'cs_s', 'border-blue-200 text-blue-600 focus:border-blue-500')}
                         {!editModal.isNew && canForceStock && editModal.stockLocked && (
                           <p className="text-[9px] text-amber-700/90 font-bold mt-1.5 leading-tight">
                             배포 초기재고·보정용 · 평소 재고는 입고 / 신청 선차감으로만 변경하세요.
@@ -1267,7 +1399,14 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
                     ) : (
                       <>
                         <div className="w-full p-2.5 bg-slate-100 border border-slate-200 rounded-xl text-xs font-black text-blue-600 text-right tabular-nums">
-                          {Number(editModal.current_stock || 0).toLocaleString()}
+                          {formatSupplyQty(
+                            {
+                              s_unit: editModal.r_unit,
+                              s_unit_2: editModal.r_unit_2,
+                              s_unit_2_ratio: Number(editModal.r_unit_2_ratio) || 0,
+                            },
+                            Number(editModal.current_stock || 0)
+                          )}
                         </div>
                         <p className="text-[9px] text-slate-500 font-bold mt-1.5 leading-tight">
                           수정 불가 · 재고는 <span className="text-emerald-600">입고</span> / <span className="text-indigo-600">신청 선차감·반려 복구</span>로만 변경됩니다.
@@ -1276,44 +1415,24 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
                     )}
                   </div>
                   <div>
-                    <label className="text-[10px] font-black text-orange-500 uppercase tracking-widest block mb-1.5">
-                      재고알람 기준설정 <span className="text-slate-400 normal-case tracking-normal">({editModal.r_unit || '지급단위'})</span>
+                    <label className="text-[12px] font-black text-slate-900 tracking-wide block mb-1.5">
+                      재고알람 기준설정
+                      <span className="ml-1 text-slate-400 normal-case tracking-normal">(이하로 남으면 알람)</span>
                     </label>
-                    <input 
-                      type="number" min="0" required value={editModal.alert_qty} onChange={(e) => setEditModal({...editModal, alert_qty: e.target.value})}
-                      className="w-full p-2.5 bg-white border border-orange-200 rounded-xl text-xs font-black text-orange-600 outline-none focus:border-orange-400 shadow-sm text-right"
-                    />
+                    {renderSplitQtyInputs('aq_l', 'aq_s', 'border-orange-200 text-orange-600 focus:border-orange-400')}
                   </div>
                 </div>
-     
-                <div>
-                  <label className="text-[10px] font-black text-indigo-600 uppercase tracking-widest block mb-1.5">게시물에 표기되는 보조문구 설정 (필요시)</label>
-                  <input
-                    type="text"
-                    value={editModal.publish_note || ''}
-                    onChange={(e) => setEditModal({ ...editModal, publish_note: e.target.value })}
-                    className="w-full p-2.5 bg-white border border-indigo-100 rounded-xl text-[11px] font-bold text-slate-700 outline-none focus:border-indigo-500 shadow-sm"
-                    placeholder="비품 청구 리스트에 노출될 짧은 설명 (선택)"
-                  />
-                </div>
+              </div>
 
-                <div>
-                  <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest block mb-1.5">관리 비고 (Note)</label>
-                  <input 
-                    type="text" value={editModal.note} onChange={(e) => setEditModal({...editModal, note: e.target.value})}
-                    className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-[11px] font-bold text-slate-700 outline-none focus:border-indigo-500 shadow-sm"
-                    placeholder="특이사항 메모 (선택 · 마스터 관리용)"
-                  />
-                </div>
-     
-                <div className="flex gap-3 pt-2">
-                  <button type="button" onClick={() => setEditModal(null)} className="flex-1 py-3 bg-white border border-slate-200 rounded-xl text-[11px] font-black text-slate-500 hover:bg-slate-100 transition-colors shadow-sm">
-                    취소
-                  </button>
-                  <button type="submit" className="flex-[2] py-3 bg-slate-900 text-white rounded-xl text-[11px] font-black hover:bg-indigo-600 transition-colors shadow-md">
-                    {editModal.isNew ? '신규 데이터 DB 등록' : '변경사항 서버 전송'}
-                  </button>
-                </div>
+              <div className="col-start-2 min-w-0 pt-1">
+                <button type="button" onClick={() => setEditModal(null)} className="w-full py-3 bg-white border border-slate-200 rounded-xl text-[12px] font-black text-slate-600 hover:bg-slate-100 transition-colors shadow-sm">
+                  취소
+                </button>
+              </div>
+              <div className="col-start-3 min-w-0 pt-1">
+                <button type="submit" className="w-full py-3 bg-blue-600 text-white rounded-xl text-[12px] font-black hover:bg-blue-700 transition-colors shadow-md">
+                  {editModal.isNew ? '신규 데이터 DB 등록' : '저장'}
+                </button>
               </div>
             </form>
           </div>
@@ -1344,68 +1463,69 @@ function SuppliesMasterDashboardContent({ currentUser: propUser }: { currentUser
                 <p className="text-xs font-bold text-emerald-700/80 leading-relaxed">
                   금액·구입처는 제작물 정산에서 관리합니다. 여기서는 창고 재고만 반영합니다.
                 </p>
-                <div className="grid grid-cols-4 gap-3">
-                  <div>
-                    <label className="text-xs font-black text-emerald-600 block mb-1">입고 수량 (+)</label>
-                    <input 
-                      type="number" required min="1" value={stockInModal.qty} onChange={e => setStockInModal({...stockInModal, qty: e.target.value})}
-                      className="w-full py-2.5 px-3 bg-white border-2 border-emerald-400 rounded-lg text-sm font-black text-emerald-700 outline-none focus:ring-1 focus:ring-emerald-200 text-right" 
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs font-black text-emerald-600 block mb-1">입고 단위</label>
-                    {unitOptions.length > 0 ? (
-                      <select
-                        required
-                        value={stockInModal.p_unit}
-                        onChange={e => setStockInModal({...stockInModal, p_unit: e.target.value})}
-                        className="w-full py-2.5 px-3 bg-white border border-emerald-300 rounded-lg text-sm font-black text-slate-700 outline-none focus:border-emerald-500"
-                      >
-                        {unitOptions.map((opt: any) => (
-                          <option key={opt.id} value={opt.label}>{opt.label}</option>
-                        ))}
-                      </select>
-                    ) : (
-                      <input
-                        type="text"
-                        required
-                        value={stockInModal.p_unit}
-                        onChange={e => setStockInModal({...stockInModal, p_unit: e.target.value})}
-                        placeholder="예: BOX"
-                        className="w-full py-2.5 px-3 bg-white border border-emerald-300 rounded-lg text-sm font-black outline-none"
-                      />
-                    )}
-                  </div>
-                  <div>
-                    <label className="text-xs font-black text-emerald-700 block mb-1 leading-tight">
-                      환산수량 (지급/입고)
-                    </label>
-                    <input 
-                      type="number" required min="1" value={stockInModal.link_qty}
-                      onChange={e => setStockInModal({...stockInModal, link_qty: e.target.value})}
-                      className="w-full py-2.5 px-3 bg-white border border-emerald-300 rounded-lg text-sm font-black text-emerald-800 outline-none focus:border-emerald-500 text-right"
-                      placeholder="예: 5"
-                    />
-                    <p className="text-[11px] text-emerald-600/70 font-bold mt-1 leading-tight">
-                      예) 입고 1 박스 = 지급 5 번들
-                    </p>
-                  </div>
-                  <div>
-                    <label className="text-xs font-black text-slate-500 block mb-1">지급단위</label>
-                    <div className="w-full py-2.5 px-3 bg-slate-50 border border-slate-200 rounded-lg text-sm font-black text-slate-600 text-center">
-                      {stockInModal.s_unit || 'EA'}
-                    </div>
-                    <p className="text-[11px] text-slate-500/80 font-bold mt-1 text-center leading-tight">수정 버튼에서 수정가능</p>
-                  </div>
-                </div>
+                {(() => {
+                  const hasL = Boolean(stockInModal.l_unit) && Number(stockInModal.ratio) >= 1;
+                  const inputCls =
+                    'w-full py-2.5 px-3 bg-white border-2 border-emerald-400 rounded-lg text-sm font-black text-emerald-700 outline-none focus:ring-1 focus:ring-emerald-200 text-right';
+                  const unitCls = 'text-sm font-black text-slate-700 whitespace-nowrap';
+                  const total = stockInTotal(stockInModal);
+                  return (
+                    <>
+                      <div>
+                        <label className="text-xs font-black text-emerald-700 block mb-1">
+                          입고 수량 (+)
+                          {hasL ? (
+                            <span className="ml-1.5 font-bold text-emerald-600/80">
+                              {stockInModal.ratio}{stockInModal.s_unit} = 1{stockInModal.l_unit}
+                            </span>
+                          ) : null}
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <div className="flex-1 flex items-center gap-1.5">
+                            <input
+                              type="number"
+                              min="0"
+                              value={stockInModal.in_s}
+                              onChange={(e) => setStockInModal({ ...stockInModal, in_s: e.target.value })}
+                              onFocus={(e) => e.target.select()}
+                              className={inputCls}
+                              placeholder="0"
+                            />
+                            <span className={unitCls}>{stockInModal.s_unit || 'EA'}</span>
+                          </div>
+                          {hasL ? (
+                            <>
+                              <span className="text-slate-400 font-black">+</span>
+                              <div className="flex-1 flex items-center gap-1.5">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  value={stockInModal.in_l}
+                                  onChange={(e) => setStockInModal({ ...stockInModal, in_l: e.target.value })}
+                                  onFocus={(e) => e.target.select()}
+                                  className={inputCls}
+                                  placeholder="0"
+                                />
+                                <span className={unitCls}>{stockInModal.l_unit}</span>
+                              </div>
+                            </>
+                          ) : null}
+                        </div>
+                        <p className="text-[11px] text-slate-500 font-bold mt-1 leading-tight">
+                          입고단위는 수정 팝업의 입고단위 설정을 따릅니다.
+                        </p>
+                      </div>
 
-                <div className="flex justify-between items-center bg-white/80 border border-emerald-200 rounded-lg px-3.5 py-2.5">
-                  <span className="text-xs font-black text-slate-500 tracking-wider">재고 반영 예정</span>
-                  <span className="text-base font-black text-emerald-700 tabular-nums">
-                    +{formatNum((Number(stockInModal.qty) || 0) * (Number(stockInModal.link_qty) || 0))}
-                    <span className="text-sm ml-1">{stockInModal.s_unit || ''}</span>
-                  </span>
-                </div>
+                      <div className="flex justify-between items-center bg-white/80 border border-emerald-200 rounded-lg px-3.5 py-2.5">
+                        <span className="text-xs font-black text-slate-500 tracking-wider">재고 반영 예정</span>
+                        <span className="text-base font-black text-emerald-700 tabular-nums">
+                          +{formatNum(total)}
+                          <span className="text-sm ml-1">{stockInModal.s_unit || ''}</span>
+                        </span>
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
      
               <div className="flex gap-3 pt-1">

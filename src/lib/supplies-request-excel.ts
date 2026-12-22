@@ -96,10 +96,8 @@ export const SUPPLIES_RESTOCK_HEADERS = [
   '창고 입고일',
   '물품명',
   '입고수량',
-  '입고단위',
-  '환산수량 (지급/입고)',
   '환산 입고수량',
-  '지급단위',
+  '재고단위',
   '등록자',
   '소속부서',
 ] as const;
@@ -113,10 +111,8 @@ const SUPPLIES_RESTOCK_GROUPS = [
       '창고 입고일',
       '물품명',
       '입고수량',
-      '입고단위',
-      '환산수량 (지급/입고)',
       '환산 입고수량',
-      '지급단위',
+      '재고단위',
     ] as SuppliesRestockHeader[],
     ...STOCK_COLORS,
   },
@@ -131,8 +127,8 @@ const SUPPLIES_RESTOCK_CENTER_KEYS = new Set<SuppliesRestockHeader>([
   'NO',
   '창고 입고일',
   '입고수량',
-  '환산수량 (지급/입고)',
   '환산 입고수량',
+  '재고단위',
 ]);
 
 export type SuppliesRestockExcelRow = Record<SuppliesRestockHeader, string | number>;

@@ -7,6 +7,7 @@ import LoadingState from '@/components/common/LoadingState';
 import WindowedPagination from '@/components/common/WindowedPagination';
 import DeptAssigneeLine, { useDeptAssignees } from '@/components/common/DeptAssigneeLine';
 import { resolveInterfaceEditState, isSystemLv1User } from '@/lib/permission-utils';
+import { formatSupplyQty } from '@/utils/supplyIssueUnits';
 import {
   SUPPLIES_MASTER_TABS,
   useInterfaceStepTabs,
@@ -219,6 +220,7 @@ function MasterArchiveContent() {
           : '-',
         물품명: item.name || '-',
         '최종 재고': Number(item.current_stock) || 0,
+        '최종 재고(세부단위)': formatSupplyQty(item.ext, Number(item.current_stock) || 0),
         '폐기 사유 (비고)': item.ext.disposal_reason || '-',
         '처리자 이름': item.ext.disposer_name || '관리자',
         '처리자 부서': item.ext.disposer_dept || '-',
@@ -416,8 +418,9 @@ function MasterArchiveContent() {
                       <td className="px-2 text-center whitespace-nowrap tabular-nums text-slate-800">{displayDate}</td>
                       <td className="px-2 text-left text-slate-900 truncate" title={item.name}>{item.name}</td>
                       <td className="px-2 text-center font-mono whitespace-nowrap tabular-nums text-slate-900">
-                        {Number(item.current_stock || 0).toLocaleString()}
-                        {sUnit && <span className="text-[11px] text-slate-400 font-medium ml-0.5">{sUnit}</span>}
+                        {sUnit
+                          ? formatSupplyQty(item.ext, Number(item.current_stock || 0))
+                          : Number(item.current_stock || 0).toLocaleString()}
                       </td>
                       <td className="px-2 text-left text-slate-600 truncate" title={item.ext.disposal_reason || ''}>
                         {item.ext.disposal_reason || '-'}

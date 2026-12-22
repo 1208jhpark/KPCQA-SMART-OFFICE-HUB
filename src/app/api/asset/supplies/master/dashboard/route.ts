@@ -65,6 +65,20 @@ function sessionDeptName(user: any) {
   return user?.unit?.unit_name || '소속 부서 없음';
 }
 
+/** 신청 허용 단위 플래그 — 최소 1개 허용 (대기준 없으면 소기준만) */
+function resolveIssueFlags(
+  body: any,
+  prevExt: Record<string, any>,
+  hasUnit2: boolean
+): { s_unit_issue: boolean; s_unit_2_issue: boolean | undefined } {
+  const pick = (key: string) =>
+    body?.[key] !== undefined ? body[key] !== false : prevExt?.[key] !== false;
+  let issueS = pick('s_unit_issue');
+  const issue2 = hasUnit2 ? pick('s_unit_2_issue') : false;
+  if (!issueS && !issue2) issueS = true;
+  return { s_unit_issue: issueS, s_unit_2_issue: hasUnit2 ? issue2 : undefined };
+}
+
 /** 복구 시 폐기 JSON 메타 제거 (s_unit·note 등은 유지) */
 function stripDisposalMeta(description: string | null | undefined) {
   let ext: Record<string, unknown> = {};
@@ -236,11 +250,12 @@ export async function POST(req: Request) {
     const sUnit = String(body.s_unit || '').trim() || 'EA';
     const sUnit2 = String(body.s_unit_2 || '').trim();
     const ratioRaw = Math.floor(Number(body.s_unit_2_ratio) || 0);
+    const postHasUnit2 = Boolean(sUnit2 && sUnit2 !== sUnit && ratioRaw >= 1);
+    const postIssue = resolveIssueFlags(body, {}, postHasUnit2);
     const description = JSON.stringify({
       s_unit: sUnit,
-      ...(sUnit2 && sUnit2 !== sUnit && ratioRaw >= 1
-        ? { s_unit_2: sUnit2, s_unit_2_ratio: ratioRaw }
-        : {}),
+      ...(postHasUnit2 ? { s_unit_2: sUnit2, s_unit_2_ratio: ratioRaw } : {}),
+      ...postIssue,
       note: body.note || '',
       publish_note: String(body.publish_note ?? '').trim(),
     });
@@ -388,6 +403,7 @@ export async function PATCH(req: Request) {
       s_unit: sUnit,
       s_unit_2: hasUnit2 ? sUnit2 : undefined,
       s_unit_2_ratio: hasUnit2 ? ratioRaw : undefined,
+      ...resolveIssueFlags(body, prevExt, hasUnit2),
       note: body.note !== undefined ? body.note : prevExt.note,
       publish_note:
         body.publish_note !== undefined

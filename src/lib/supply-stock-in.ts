@@ -103,6 +103,13 @@ export async function createSupplyStockIn(auth: any, body: any) {
         link_qty: linkQty > 0 ? linkQty : purchasePacks > 0 ? Math.floor(stockQty / purchasePacks) : 1,
         s_unit: itemSUnit || null,
         stock_qty: stockQty,
+        ...(body.in_l !== undefined || body.in_s !== undefined
+          ? {
+              in_l: Math.max(0, Math.floor(Number(body.in_l) || 0)),
+              in_s: Math.max(0, Math.floor(Number(body.in_s) || 0)),
+              l_unit: String(body.l_unit || '').trim() || null,
+            }
+          : {}),
       }),
     };
 

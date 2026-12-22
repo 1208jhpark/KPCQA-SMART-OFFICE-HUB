@@ -32,7 +32,7 @@ export async function GET() {
           },
         },
       },
-      orderBy: { purchase_date: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { purchase_date: 'desc' }],
     });
     return NextResponse.json(logs);
   } catch (error: any) {

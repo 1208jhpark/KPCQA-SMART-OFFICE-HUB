@@ -1355,7 +1355,7 @@ function MasterRequestContent({ currentUser: propUser }: { currentUser?: any }) 
                       <td
                         className={`px-2 text-center font-mono whitespace-nowrap tabular-nums ${isRejected ? '' : 'text-slate-800'}`}
                         title={
-                          noteMeta.bq && noteMeta.displayUnit && noteMeta.displayUnit !== issueUnits.s_unit
+                          noteMeta.bq && noteMeta.displayQty && noteMeta.bq !== noteMeta.displayQty
                             ? `재고차감 ${noteMeta.bq}${issueUnits.s_unit}`
                             : undefined
                         }

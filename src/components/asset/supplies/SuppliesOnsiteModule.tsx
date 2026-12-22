@@ -5,6 +5,8 @@ import {
   getSupplyIssueUnits,
   listSupplyIssueUnitOptions,
   toBaseIssueQty,
+  defaultSupplyIssueUnit,
+  supplyIssueQtyLines,
 } from '@/utils/supplyIssueUnits';
 
 type UnitOpt = { id: string; name: string };
@@ -18,9 +20,11 @@ type CatalogItem = {
 };
 type Step = 'landing' | 'dept' | 'name' | 'items' | 'form' | 'done';
 
-/** inventory와 동일 — description JSON의 기본 지급단위 */
-function supplyItemUnit(item: { description?: string | null } | null | undefined) {
-  return getSupplyIssueUnits(item?.description).s_unit;
+/** inventory와 동일 — 대기준만 지급하는 품목은 1대기준 미만이면 품절 */
+function isSupplyItemOut(item: { description?: string | null; current_stock: number }) {
+  const u = getSupplyIssueUnits(item.description);
+  const stock = Number(item.current_stock) || 0;
+  return u.issue_s ? stock <= 0 : stock < Math.max(1, u.s_unit_2_ratio);
 }
 
 export default function SuppliesOnsiteModule() {
@@ -148,14 +152,13 @@ export default function SuppliesOnsiteModule() {
   };
 
   const openForm = (item: CatalogItem) => {
-    if (Number(item.current_stock) <= 0) {
+    if (isSupplyItemOut(item)) {
       setError('품절 상태입니다.');
       return;
     }
-    const units = getSupplyIssueUnits(item.description);
     setSelectedItem(item);
     setQty('1');
-    setIssueUnit(units.s_unit);
+    setIssueUnit(defaultSupplyIssueUnit(item.description));
     setNote('');
     setError('');
     setStep('form');
@@ -165,13 +168,12 @@ export default function SuppliesOnsiteModule() {
     if (!member || !selectedItem) return;
     const n = Math.round(Number(qty));
     if (!Number.isInteger(n) || n <= 0) return setError('신청 수량은 1 이상의 정수여야 합니다.');
-    const units = getSupplyIssueUnits(selectedItem.description);
-    const unit = issueUnit || units.s_unit;
+    const unit = issueUnit || defaultSupplyIssueUnit(selectedItem.description);
     const converted = toBaseIssueQty(selectedItem.description, unit, n);
     if (converted.error) return setError(converted.error);
     if (converted.baseQty > Number(selectedItem.current_stock)) {
       return setError(
-        `재고가 부족합니다. (현재고 ${selectedItem.current_stock}${units.s_unit})`
+        `재고가 부족합니다. (현재고 ${supplyIssueQtyLines(selectedItem.description, selectedItem.current_stock).join(' / ')})`
       );
     }
     setSubmitting(true);
@@ -363,8 +365,7 @@ export default function SuppliesOnsiteModule() {
               <div className="max-h-[55vh] overflow-y-auto space-y-2 pr-0.5">
                 {filteredItems.map((item) => {
                   const stock = Number(item.current_stock) || 0;
-                  const out = stock <= 0;
-                  const sUnit = supplyItemUnit(item);
+                  const out = isSupplyItemOut(item);
                   return (
                     <button
                       key={item.id}
@@ -379,10 +380,7 @@ export default function SuppliesOnsiteModule() {
                           <div className="text-[11px] text-slate-500 mt-0.5">
                             {item.category || '미분류'} ·{' '}
                             <span className={out ? 'text-slate-400' : 'text-indigo-600 font-medium'}>
-                              재고 {stock}
-                              {sUnit ? (
-                                <span className="font-normal text-slate-500 ml-0.5">{sUnit}</span>
-                              ) : null}
+                              재고 {supplyIssueQtyLines(item.description, stock).join(' / ')}
                             </span>
                           </div>
                         </div>
@@ -408,7 +406,7 @@ export default function SuppliesOnsiteModule() {
           (() => {
             const units = getSupplyIssueUnits(selectedItem.description);
             const unitOpts = listSupplyIssueUnitOptions(selectedItem.description);
-            const selected = issueUnit || units.s_unit;
+            const selected = issueUnit || unitOpts[0];
             const stock = Number(selectedItem.current_stock) || 0;
             const maxByUnit =
               selected === units.s_unit_2 && units.s_unit_2_ratio >= 1
@@ -435,8 +433,7 @@ export default function SuppliesOnsiteModule() {
               </div>
               <div className="font-medium text-white">{selectedItem.name}</div>
               <div className="text-blue-100">
-                현재고 {stock.toLocaleString()}
-                <span className="ml-1 text-blue-200">{units.s_unit}</span>
+                현재고 {supplyIssueQtyLines(selectedItem.description, stock).join(' / ')}
               </div>
             </div>
             {unitOpts.length > 1 ? (

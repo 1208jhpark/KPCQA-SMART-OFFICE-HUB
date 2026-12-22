@@ -514,7 +514,7 @@ function DeptContent() {
   const resolveReqUnit = (r: any) => {
     try {
       const itemExt = r.item?.description ? JSON.parse(r.item.description) : {};
-      return asPlainLabel(itemExt.r_unit || itemExt.s_unit) || '';
+      return asPlainLabel(itemExt.s_unit || itemExt.r_unit) || '';
     } catch {
       return '';
     }
@@ -525,7 +525,8 @@ function DeptContent() {
    * 물품별 신청 수량 합산 — 재고가 아님.
    */
   const applicationAggItems = useMemo(() => {
-    type ItemAgg = { qty: number; unit: string; itemKey: string };
+    // 단위는 신청 시점 스냅샷(note.u) 기준 — 마스터에서 지급단위를 바꿔도 과거 신청분은 유지
+    type ItemAgg = { qty: number; units: { unit: string; qty: number }[]; itemKey: string };
     const itemMap: Record<string, ItemAgg> = {};
     for (const cur of afterPeriodList) {
       if (isCancelledSupplyRequest(cur.status)) continue;
@@ -534,10 +535,15 @@ function DeptContent() {
       if (!name) continue;
       const itemKey = String(cur.item_id || cur.item?.id || name).trim() || name;
       if (!itemMap[name]) {
-        itemMap[name] = { qty: 0, unit: resolveReqUnit(cur), itemKey };
+        itemMap[name] = { qty: 0, units: [], itemKey };
       }
-      itemMap[name].qty += Number(cur.qty) || 0;
-      if (!itemMap[name].unit) itemMap[name].unit = resolveReqUnit(cur);
+      const noteMeta = parseSupplyRequestNote(cur.note);
+      const unit = noteMeta.displayUnit || resolveReqUnit(cur);
+      const qty = noteMeta.displayQty ?? (Number(cur.qty) || 0);
+      const slot = itemMap[name].units.find((u) => u.unit === unit);
+      if (slot) slot.qty += qty;
+      else itemMap[name].units.push({ unit, qty });
+      itemMap[name].qty += qty;
       if (!itemMap[name].itemKey) itemMap[name].itemKey = itemKey;
     }
     return (Object.entries(itemMap) as [string, ItemAgg][])
@@ -800,10 +806,15 @@ function DeptContent() {
                       {item.name}
                     </span>
                     <span className="shrink-0 text-[11px] font-normal tabular-nums text-[#333333] text-right whitespace-nowrap">
-                      {item.qty.toLocaleString()}
-                      {item.unit ? (
-                        <span className="text-[10px] font-normal text-slate-500 ml-1">{item.unit}</span>
-                      ) : null}
+                      {item.units.map((u, idx) => (
+                        <span key={u.unit || idx}>
+                          {idx > 0 ? <span className="text-slate-300 mx-1">·</span> : null}
+                          {u.qty.toLocaleString()}
+                          {u.unit ? (
+                            <span className="text-[10px] font-normal text-slate-500 ml-1">{u.unit}</span>
+                          ) : null}
+                        </span>
+                      ))}
                     </span>
                   </div>
                 ))}

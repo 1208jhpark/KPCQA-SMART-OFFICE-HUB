@@ -118,11 +118,10 @@ export async function POST(req: Request) {
       );
     }
 
-    const { getSupplyIssueUnits, toBaseIssueQty, encodeSupplyRequestNote } = await import(
-      '@/utils/supplyIssueUnits'
-    );
+    const { getSupplyIssueUnits, toBaseIssueQty, encodeSupplyRequestNote, defaultSupplyIssueUnit } =
+      await import('@/utils/supplyIssueUnits');
     const units = getSupplyIssueUnits(existingItem.description);
-    const issueUnit = issueUnitRaw || units.s_unit;
+    const issueUnit = issueUnitRaw || defaultSupplyIssueUnit(existingItem.description);
     const converted = toBaseIssueQty(existingItem.description, issueUnit, qty);
     if (converted.error) {
       return NextResponse.json({ error: converted.error }, { status: 400 });

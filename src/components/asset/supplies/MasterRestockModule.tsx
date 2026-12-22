@@ -7,8 +7,7 @@ import { getKSTDateString, getKSTNowYearMonth, getKSTYearMonth } from '@/utils/d
 import LoadingState from '@/components/common/LoadingState';
 import WindowedPagination from '@/components/common/WindowedPagination';
 import DeptAssigneeLine, { useDeptAssignees } from '@/components/common/DeptAssigneeLine';
-import { resolveInterfaceEditState, isSystemLv1User } from '@/lib/permission-utils';
-import {
+import { resolveInterfaceEditState, isSystemLv1User } from '@/lib/permission-utils';import {
   SUPPLIES_MASTER_TABS,
   useInterfaceStepTabs,
 } from '@/lib/interface-step-tabs';
@@ -18,6 +17,17 @@ import {
 } from '@/lib/supplies-request-excel';
 
 const MENU_PATH = '/asset/supplies/master/restock';
+
+/** 입고 시 소기준·대기준 입력값 — "30장 + 2박스" (신규 입고 건만, 구 건은 빈 문자열) */
+function formatStockInLabel(note: any): string {
+  if (!note || (note.in_l === undefined && note.in_s === undefined)) return '';
+  const l = Math.max(0, Math.floor(Number(note.in_l) || 0));
+  const s = Math.max(0, Math.floor(Number(note.in_s) || 0));
+  const parts: string[] = [];
+  if (s > 0 || !(l > 0 && note.l_unit)) parts.push(`${s.toLocaleString()}${note.s_unit || ''}`);
+  if (l > 0 && note.l_unit) parts.push(`${l.toLocaleString()}${note.l_unit}`);
+  return parts.join(' + ');
+}
 
 /** KST 기준 연·월 문자열 (year: '2026', month: '07') */
 function getKSTYearMonthParts(dateInput: Date | string | number | null | undefined) {
@@ -232,7 +242,11 @@ function MasterRestockContent() {
         (p.purchaser_name || '').toLowerCase().includes(searchQuery.toLowerCase());
       
       return yearMatch && monthMatch && searchMatch;
-    }).sort((a, b) => new Date(b.purchase_date || b.createdAt).getTime() - new Date(a.purchase_date || a.createdAt).getTime());
+    }).sort(
+      (a, b) =>
+        new Date(b.createdAt || b.purchase_date).getTime() -
+        new Date(a.createdAt || a.purchase_date).getTime()
+    );
   }, [purchases, selectedYear, selectedMonth, searchQuery]);
      
   /** 등록 물품 기준 입고 주기 (평균·경과일=전체 이력 / 입고횟수=연·월 필터) */
@@ -398,6 +412,7 @@ function MasterRestockContent() {
         let linkQty = 1;
         let sUnit = '';
         let stockQty = Number(p.qty) || 0;
+        let inLabel = '';
 
         try {
           if (p.item?.description) {
@@ -415,6 +430,7 @@ function MasterRestockContent() {
             if (Number(parsed.link_qty) > 0) linkQty = Number(parsed.link_qty);
             if (parsed.s_unit) sUnit = parsed.s_unit;
             if (Number(parsed.stock_qty) > 0) stockQty = Number(parsed.stock_qty);
+            inLabel = formatStockInLabel(parsed);
           }
         } catch (e) {}
 
@@ -422,11 +438,9 @@ function MasterRestockContent() {
           NO: idx + 1,
           '창고 입고일': p.purchase_date ? getKSTDateString(p.purchase_date) || '-' : '-',
           물품명: p.item?.name || '(삭제된 품목)',
-          입고수량: pQty,
-          입고단위: pUnit || '-',
-          '환산수량 (지급/입고)': linkQty,
+          입고수량: inLabel || `${pQty}${pUnit || ''}`,
           '환산 입고수량': stockQty,
-          지급단위: sUnit || '-',
+          재고단위: sUnit || '-',
           등록자: p.purchaser_name || '관리자',
           소속부서: p.purchaser_dept || '-',
         };
@@ -833,7 +847,10 @@ function MasterRestockContent() {
                 <th className="h-12 px-2 text-center whitespace-nowrap">창고 입고 일자</th>
                 <th className="h-12 px-2 text-left text-indigo-600">물품명</th>
                 <th className="h-12 px-2 text-center whitespace-nowrap">입고수량</th>
-                <th className="h-12 px-2 text-center text-indigo-600 whitespace-nowrap">환산 입고수량</th>
+                <th className="h-12 px-2 text-center text-indigo-600 whitespace-nowrap leading-tight">
+                  환산 입고수량
+                  <span className="block text-[10px] font-medium">(최소기준단위)</span>
+                </th>
                 <th className="h-12 px-2 text-left border-l border-slate-200 whitespace-nowrap">부서 / 등록자</th>
                 <th className="h-12 pr-3 text-right whitespace-nowrap border-l border-slate-200">관리액션</th>
               </tr>
@@ -849,6 +866,7 @@ function MasterRestockContent() {
                 let pUnit = '-';
                 let sUnit = '';
                 let stockQty = Number(p.qty) || 0;
+                let inLabel = '';
 
                 try {
                   if (p.item?.description) {
@@ -865,6 +883,7 @@ function MasterRestockContent() {
                     if (parsedNote.p_unit) pUnit = parsedNote.p_unit;
                     if (parsedNote.s_unit) sUnit = parsedNote.s_unit;
                     if (Number(parsedNote.stock_qty) > 0) stockQty = Number(parsedNote.stock_qty);
+                    inLabel = formatStockInLabel(parsedNote);
                   }
                 } catch(e) {}
 
@@ -880,17 +899,21 @@ function MasterRestockContent() {
                       {p.purchase_date ? getKSTDateString(p.purchase_date) : '-'}
                     </td>
                     <td className="px-2 text-left text-indigo-600 truncate" title={itemName}>{itemName}</td>
-                    <td className="px-2 text-center whitespace-nowrap tabular-nums text-slate-900">
-                      <span className="font-mono">{pQty}</span>
-                      {pUnit && pUnit !== '-' ? (
-                        <span className="text-[11px] font-sans ml-0.5 text-slate-500">{pUnit}</span>
-                      ) : null}
+                    <td className="px-2 text-center whitespace-nowrap tabular-nums text-slate-800">
+                      {inLabel ? (
+                        <span>{inLabel}</span>
+                      ) : (
+                        <>
+                          <span>{pQty.toLocaleString()}</span>
+                          {pUnit && pUnit !== '-' ? (
+                            <span className="text-[11px] ml-0.5">{pUnit}</span>
+                          ) : null}
+                        </>
+                      )}
                     </td>
                     <td className="px-2 text-center whitespace-nowrap tabular-nums text-indigo-600">
-                      <span className="font-mono">{stockQty}</span>
-                      {sUnit ? (
-                        <span className="text-[11px] font-sans ml-0.5">{sUnit}</span>
-                      ) : null}
+                      <span>{stockQty.toLocaleString()}</span>
+                      {sUnit ? <span className="text-[11px] ml-0.5">{sUnit}</span> : null}
                     </td>
                     <td className="px-2 text-left border-l border-slate-200">
                       <div className="truncate">
