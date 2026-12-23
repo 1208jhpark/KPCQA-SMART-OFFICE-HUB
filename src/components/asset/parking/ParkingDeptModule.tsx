@@ -21,6 +21,8 @@ import {
   normalizeParkingCategory,
   normalizeParkingStatus,
   parkingProxyReceiveLabel,
+  parkingPurposeOptionStyle,
+  parkingPurposeSelectStyle,
   resolveParkingPurposeSelect,
 } from '@/lib/parking-permit';
 
@@ -51,7 +53,7 @@ function ParkingGroupwareShortcut({
         href={url}
         target="_blank"
         rel="noopener noreferrer"
-        className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-[10px] font-medium bg-sky-600 text-white hover:bg-sky-700"
+        className="inline-flex items-center gap-1 h-8 px-3 rounded-md text-[13px] font-medium bg-sky-600 text-white hover:bg-sky-700"
       >
         주차권(종일권) 지급 신청서 바로가기
         <span aria-hidden>↗</span>
@@ -599,13 +601,14 @@ export default function ParkingDeptModule() {
                 setPurposeSelect(next);
                 if (next !== PARKING_PURPOSE_CUSTOM) setPurposeCustom('');
               }}
+              style={parkingPurposeSelectStyle(purposeSelect)}
               className="w-full h-11 rounded-xl border-2 border-sky-200 bg-white px-3 text-[14px] font-medium text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-100"
             >
               <option value="" disabled>
                 선택
               </option>
               {PARKING_PURPOSE_OPTIONS.map((opt) => (
-                <option key={opt} value={opt}>
+                <option key={opt} value={opt} style={parkingPurposeOptionStyle(opt)}>
                   {opt}
                 </option>
               ))}
@@ -867,13 +870,14 @@ export default function ParkingDeptModule() {
                                     : prev
                                 );
                               }}
+                              style={parkingPurposeSelectStyle(draft.purposeSelect)}
                               className={INPUT}
                             >
                               <option value="" disabled>
                                 선택
                               </option>
                               {PARKING_PURPOSE_OPTIONS.map((opt) => (
-                                <option key={opt} value={opt}>
+                                <option key={opt} value={opt} style={parkingPurposeOptionStyle(opt)}>
                                   {opt}
                                 </option>
                               ))}

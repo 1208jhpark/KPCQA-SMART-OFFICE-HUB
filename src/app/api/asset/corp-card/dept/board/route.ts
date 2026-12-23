@@ -622,45 +622,55 @@ export async function POST(req: Request) {
         }
         const pickupType =
           String(body.pickupType || '').trim().toUpperCase() === 'PROXY' ? 'PROXY' : 'SELF';
-        const pickupName =
+        let pickupName =
           pickupType === 'PROXY' ? clipText(body.pickupName, 100) : actor;
         if (pickupType === 'PROXY' && !pickupName) {
           return NextResponse.json({ error: '대리 수령자를 선택해 주세요.' }, { status: 400 });
         }
 
-        // 대리수령: 기안자(applicant)와 실물 수령자(pickup)를 분리 저장 — 로그인 사용자가 곧 기안자가 아님
+        // 기안자(applicant)는 로그인 사용자와 다를 수 있음 — 본인수령이면 기안자가 곧 실물 수령자
         let checkoutUserId = userId;
         let checkoutUserName = actor;
         let checkoutUserEmail = userEmail;
-        if (pickupType === 'PROXY') {
-          const applicantUserId = String(body.applicantUserId || '').trim();
-          const applicantName = clipText(body.applicantName, 100);
+        const applicantUserId = String(body.applicantUserId || '').trim();
+        const applicantName = clipText(body.applicantName, 100);
+        if (pickupType === 'PROXY' || applicantUserId) {
           if (!applicantUserId || !applicantName) {
             return NextResponse.json({ error: '기안자를 선택해 주세요.' }, { status: 400 });
           }
-          if (applicantName === pickupName) {
+          if (pickupType === 'PROXY' && applicantName === pickupName) {
             return NextResponse.json(
               { error: '기안자와 대리 수령자는 다른 사람으로 선택해 주세요.' },
               { status: 400 }
             );
           }
+          // 기안자 목록은 로그인 사용자 부서원 기준 — 카드 소속(하위 조직 포함)과 보드 스코프 안이면 허용
+          const applicantUnitIds = [...new Set([card.unitId, ...scopeIds].filter(Boolean))];
           const applicant = await prisma.user.findFirst({
             where: {
               id: applicantUserId,
               status: 'Active',
-              unit_id: card.unitId,
+              unit_id: { in: applicantUnitIds },
             },
             select: { id: true, name: true, email: true },
           });
-          if (!applicant || clipText(applicant.name, 100) !== applicantName) {
+          const applicantDbName = clipText(applicant?.name, 100);
+          if (!applicant || !applicantDbName) {
             return NextResponse.json(
               { error: '선택한 기안자를 확인할 수 없습니다.' },
               { status: 400 }
             );
           }
+          if (pickupType === 'PROXY' && applicantDbName === pickupName) {
+            return NextResponse.json(
+              { error: '기안자와 대리 수령자는 다른 사람으로 선택해 주세요.' },
+              { status: 400 }
+            );
+          }
           checkoutUserId = applicant.id;
-          checkoutUserName = applicantName;
+          checkoutUserName = applicantDbName;
           checkoutUserEmail = String(applicant.email || userEmail || '').trim();
+          if (pickupType === 'SELF') pickupName = applicantDbName;
         }
 
         if (open?.status === 'RETURNING') {
@@ -858,6 +868,32 @@ export async function PATCH(req: Request) {
         pickupName = clipText(existing.userName, 100);
       }
     }
+
+    let applicantUserId = String(existing.userId || '').trim();
+    let applicantUserName = String(existing.userName || '').trim();
+    let applicantUserEmail = String(existing.userEmail || '').trim();
+    const nextApplicantId = String(body.applicantUserId || '').trim();
+    if (nextApplicantId && nextApplicantId !== applicantUserId) {
+      const applicantUnitIds = [...new Set([existing.unitId, ...scopeIds].filter(Boolean))];
+      const applicant = await prisma.user.findFirst({
+        where: { id: nextApplicantId, status: 'Active', unit_id: { in: applicantUnitIds } },
+        select: { id: true, name: true, email: true },
+      });
+      const applicantDbName = clipText(applicant?.name, 100);
+      if (!applicant || !applicantDbName) {
+        return NextResponse.json({ error: '선택한 기안자를 확인할 수 없습니다.' }, { status: 400 });
+      }
+      applicantUserId = applicant.id;
+      applicantUserName = applicantDbName;
+      applicantUserEmail = String(applicant.email || '').trim();
+    }
+    if (pickupType === 'SELF' && nextApplicantId) pickupName = clipText(applicantUserName, 100);
+    if (pickupType === 'PROXY' && pickupName === applicantUserName) {
+      return NextResponse.json(
+        { error: '기안자와 대리 수령자는 다른 사람으로 선택해 주세요.' },
+        { status: 400 }
+      );
+    }
     const reservedAt =
       body.reservedAt !== undefined
         ? wallFromInput(body.reservedAt)
@@ -894,6 +930,9 @@ export async function PATCH(req: Request) {
         "expectedReturnAt" = ${tsSql(expectedReturnAt)},
         "returnedAt" = ${tsSql(returnedAt)},
         "userConfirmedBy" = ${userConfirmedBy},
+        "userId" = ${applicantUserId || existing.userId},
+        "userName" = ${applicantUserName},
+        "userEmail" = ${applicantUserEmail},
         "pickupType" = ${pickupType},
         "pickupName" = ${pickupName},
         "updatedAt" = ${now}

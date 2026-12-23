@@ -29,9 +29,15 @@ export const PARKING_PURPOSE_CUSTOM = '기타(직접 입력)' as const;
 
 export const PARKING_PURPOSE_PRESETS = [
   '업무 미팅·회의',
-  '심의·평가·자문 위원 방문',
-  '심사·교육·행사',
+  '심의·심사·평가·자문 위원 방문',
+  '교육·행사',
 ] as const;
+
+/** 예전에 저장된 용도 문구 → 현재 프리셋 (수정 팝업에서 '기타'로 튀지 않도록) */
+const PARKING_PURPOSE_LEGACY_ALIASES: Record<string, string> = {
+  '심사·교육·행사': '교육·행사',
+  '심의·평가·자문 위원 방문': '심의·심사·평가·자문 위원 방문',
+};
 
 export const PARKING_PURPOSE_OPTIONS = [
   ...PARKING_PURPOSE_PRESETS,
@@ -40,11 +46,26 @@ export const PARKING_PURPOSE_OPTIONS = [
 
 export type ParkingPurposeOption = (typeof PARKING_PURPOSE_OPTIONS)[number];
 
+/** 용도 드롭다운: '기타(직접 입력)'만 파란색 — Tailwind 색 클래스 충돌을 피하려 인라인 색 사용 */
+const PARKING_PURPOSE_CUSTOM_COLOR = '#2563eb';
+const PARKING_PURPOSE_DEFAULT_COLOR = '#0f172a';
+
+export function parkingPurposeOptionStyle(option: string): { color: string } {
+  return {
+    color: option === PARKING_PURPOSE_CUSTOM ? PARKING_PURPOSE_CUSTOM_COLOR : PARKING_PURPOSE_DEFAULT_COLOR,
+  };
+}
+
+export function parkingPurposeSelectStyle(selected: string): { color: string } | undefined {
+  return selected === PARKING_PURPOSE_CUSTOM ? { color: PARKING_PURPOSE_CUSTOM_COLOR } : undefined;
+}
+
 export function resolveParkingPurposeSelect(purpose: string): {
   select: string;
   custom: string;
 } {
-  const value = String(purpose || '').trim();
+  const raw = String(purpose || '').trim();
+  const value = PARKING_PURPOSE_LEGACY_ALIASES[raw] ?? raw;
   if (
     (PARKING_PURPOSE_PRESETS as readonly string[]).includes(value)
   ) {

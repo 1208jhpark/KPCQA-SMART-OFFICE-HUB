@@ -1862,7 +1862,7 @@ export default function BusinessCardMyPage({
               </p>
             ) : (
               <p className="text-white/70 text-xs mt-3 leading-relaxed max-w-xl">
-                Hub 계정정보(성명·소속·직책·직급·이메일)를 불러와 명함 신청에 맞춥니다.
+                WISE 계정정보(성명·소속·직책·직급·이메일)를 불러와 명함 신청에 맞춥니다.
               </p>
             )}
           </div>

@@ -29,6 +29,8 @@ type UsageRow = {
   returnedAt: Date | null;
   userId?: string | null;
   userName?: string | null;
+  userEmail?: string | null;
+  pickupType?: string | null;
   pickupName?: string | null;
   place?: string | null;
   purpose?: string | null;
@@ -291,7 +293,7 @@ async function findOpenCheckedOut(cardId: string) {
   const rows = await prisma.$queryRaw<UsageRow[]>`
     SELECT
       "id", "cardId", "status", "reservedAt", "checkoutAt", "expectedReturnAt", "returnedAt",
-      "userId", "userName", "pickupName", "place", "purpose"
+      "userId", "userName", "userEmail", "pickupType", "pickupName", "place", "purpose"
     FROM "CorpCardUsage"
     WHERE "cardId" = ${cardId} AND "status" = 'CHECKED_OUT'
     ORDER BY "createdAt" DESC
@@ -304,7 +306,7 @@ async function findOpenUsage(cardId: string) {
   const rows = await prisma.$queryRaw<UsageRow[]>`
     SELECT
       "id", "cardId", "status", "reservedAt", "checkoutAt", "expectedReturnAt", "returnedAt",
-      "userId", "userName", "pickupName", "place", "purpose"
+      "userId", "userName", "userEmail", "pickupType", "pickupName", "place", "purpose"
     FROM "CorpCardUsage"
     WHERE "cardId" = ${cardId}
       AND "status" IN ('RESERVED', 'CHECKOUT_PENDING', 'CHECKED_OUT', 'RETURNING')
@@ -312,6 +314,18 @@ async function findOpenUsage(cardId: string) {
     LIMIT 1
   `;
   return rows[0] || null;
+}
+
+/** 현장 반납예정: 'YYYY-MM-DD' 또는 'YYYY-MM-DDTHH:mm' → 벽시계 문자열 (시간 없으면 18:00) */
+function parseOnsiteReturnWall(raw: unknown): string | null {
+  const m = String(raw || '')
+    .trim()
+    .match(/^(\d{4}-\d{2}-\d{2})(?:[T\s](\d{2}):(\d{2}))?/);
+  if (!m) return null;
+  const hh = m[2] ?? '18';
+  const mm = m[3] ?? '00';
+  if (Number(hh) > 23 || Number(mm) > 59) return null;
+  return `${m[1]} ${hh}:${mm}:00`;
 }
 
 function reservedDateLabel(value: Date | string | null | undefined) {
@@ -367,7 +381,7 @@ export async function GET(req: Request) {
       const openUsages = await prisma.$queryRaw<UsageRow[]>`
         SELECT
           "id", "cardId", "status", "reservedAt", "checkoutAt", "expectedReturnAt", "returnedAt",
-          "userId", "userName", "pickupName", "place", "purpose"
+          "userId", "userName", "userEmail", "pickupType", "pickupName", "place", "purpose"
         FROM "CorpCardUsage"
         WHERE "cardId" IN (${Prisma.join(cardIds)})
           AND "status" IN ('RESERVED', 'CHECKOUT_PENDING', 'CHECKED_OUT', 'RETURNING')
@@ -430,9 +444,11 @@ export async function GET(req: Request) {
         usageStatus,
         holderName: holder,
         applicantName: String(open?.userName || '').trim(),
+        pickupType: String(open?.pickupType || '').toUpperCase() === 'PROXY' ? 'PROXY' : 'SELF',
         place: String(open?.place || '').trim(),
         purpose: String(open?.purpose || '').trim(),
         expectedReturnAt: reservedDateLabel(open?.expectedReturnAt),
+        expectedReturnTime: serializeUsageDate(open?.expectedReturnAt)?.slice(11, 16) || '',
         reserved,
         reservedBy: reserved ? String(open?.userName || '').trim() : '',
         reservedAt: reserved ? reservedDateLabel(open?.reservedAt) : '',
@@ -554,28 +570,69 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: '이미 대여 중인 카드입니다.' }, { status: 400 });
     }
 
-    // 수령대기중: 기안·일정 유지, 실물 수령자만 변경 (다른 사람이 찾으러 온 경우)
+    // 수령대기중 수령자 변경 (일정 유지)
+    // - 기안자 본인: 현장에 온 사람이 기안자가 되고 대리수령은 없음
+    // - 대리수령: 기안 유지, 현장에 온 사람이 대리수령자
     if (open?.status === 'CHECKOUT_PENDING') {
+      const prevApplicant = clipText(open.userName, 100);
+      const prevApplicantId = String(open.userId || '').trim();
+      if (
+        pickupType === 'PROXY' &&
+        ((prevApplicantId && prevApplicantId === visitor.id) || prevApplicant === visitorName)
+      ) {
+        return NextResponse.json(
+          { error: '기안자 본인은 대리수령자가 될 수 없습니다. 기안자 본인을 선택해 주세요.' },
+          { status: 400 }
+        );
+      }
+      // 반납예정 일시: 기존과 달라진 경우에만 갱신
+      const prevIso = serializeUsageDate(open.expectedReturnAt);
+      const prevReturnWall = prevIso ? `${prevIso.slice(0, 10)} ${prevIso.slice(11, 16)}:00` : '';
+      const requestedWall = parseOnsiteReturnWall(body.expectedReturnAt);
+      let nextReturnWall: string | null = null;
+      if (requestedWall && requestedWall !== prevReturnWall) {
+        const nextReturnAt = new Date(`${requestedWall.replace(' ', 'T')}+09:00`);
+        const startMs = Math.max(dbWallToMs(open.checkoutAt) ?? 0, Date.now());
+        if (Number.isNaN(nextReturnAt.getTime()) || nextReturnAt.getTime() <= startMs) {
+          return NextResponse.json(
+            { error: '반납예정 일시는 수령 예정 시각과 현재 시각보다 이후여야 합니다.' },
+            { status: 400 }
+          );
+        }
+        nextReturnWall = requestedWall;
+      }
+      const nextUserId = pickupType === 'SELF' ? visitor.id : open.userId;
+      const nextUserName = pickupType === 'SELF' ? visitorName : open.userName;
+      const nextUserEmail = pickupType === 'SELF' ? visitorEmail : open.userEmail;
       await prisma.$executeRaw`
         UPDATE "CorpCardUsage"
         SET
           "place" = ${place},
           "purpose" = ${purpose},
+          "userId" = ${nextUserId},
+          "userName" = ${nextUserName},
+          "userEmail" = ${nextUserEmail},
           "pickupType" = ${pickupType},
           "pickupName" = ${pickupName},
+          "expectedReturnAt" = ${nextReturnWall ? tsSql(nextReturnWall) : Prisma.sql`"expectedReturnAt"`},
           "updatedAt" = ${now}
         WHERE "id" = ${open.id}
       `;
-      const prevPickup =
-        clipText(open.pickupName, 100) || clipText(open.userName, 100) || '-';
-      return NextResponse.json({
-        ok: true,
-        id: open.id,
-        message:
-          prevPickup === pickupName
+      const prevProxy =
+        String(open.pickupType || '').toUpperCase() === 'PROXY'
+          ? clipText(open.pickupName, 100)
+          : '';
+      const message =
+        pickupType === 'SELF'
+          ? prevApplicant === visitorName && !prevProxy
             ? '수령 대기 정보가 확인되었습니다. 담당자 확인 후 카드를 수령해 주세요.'
-            : `수령자가 ${prevPickup} → ${pickupName}(으)로 변경되었습니다. 담당자 확인 후 카드를 수령해 주세요.`,
-      });
+            : `기안자가 ${prevApplicant || '-'} → ${visitorName}(으)로 변경되었습니다${
+                prevProxy ? ` (대리수령 ${prevProxy} → 없음)` : ''
+              }. 담당자 확인 후 카드를 수령해 주세요.`
+          : prevProxy === visitorName
+            ? '수령 대기 정보가 확인되었습니다. 담당자 확인 후 카드를 수령해 주세요.'
+            : `대리수령자가 ${prevProxy || '없음'} → ${visitorName}(으)로 변경되었습니다. 담당자 확인 후 카드를 수령해 주세요.`;
+      return NextResponse.json({ ok: true, id: open.id, message });
     }
 
     let drafterId = visitor.id;
@@ -612,13 +669,10 @@ export async function POST(req: Request) {
       drafterEmail = clipText(drafter.email || 'onsite', 120) || 'onsite';
     }
 
-    // 현장수령: 반납예정은 선택일 18:00 고정
-    const returnYmd = String(body.expectedReturnAt || '')
-      .trim()
-      .match(/^(\d{4}-\d{2}-\d{2})/)?.[1];
-    const expectedReturnAtWall = returnYmd ? `${returnYmd} 18:00:00` : null;
-    const expectedReturnAt = returnYmd
-      ? new Date(`${returnYmd}T18:00:00+09:00`)
+    // 현장수령: 반납예정 일시 (시간 미지정 시 18:00)
+    const expectedReturnAtWall = parseOnsiteReturnWall(body.expectedReturnAt);
+    const expectedReturnAt = expectedReturnAtWall
+      ? new Date(`${expectedReturnAtWall.replace(' ', 'T')}+09:00`)
       : null;
     if (!expectedReturnAt || !expectedReturnAtWall || Number.isNaN(expectedReturnAt.getTime())) {
       return NextResponse.json({ error: '반납예정일을 선택해 주세요.' }, { status: 400 });
@@ -632,8 +686,7 @@ export async function POST(req: Request) {
     if (expectedReturnAt.getTime() <= checkoutAt.getTime()) {
       return NextResponse.json(
         {
-          error:
-            '반납예정일(당일 18:00)이 수령 시각보다 이후여야 합니다. 오늘 18시가 지났다면 내일 이후를 선택해 주세요.',
+          error: '반납예정 일시는 현재 시각보다 이후여야 합니다. 날짜나 시간을 다시 선택해 주세요.',
         },
         { status: 400 }
       );

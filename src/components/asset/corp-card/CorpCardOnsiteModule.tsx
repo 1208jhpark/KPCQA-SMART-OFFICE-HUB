@@ -15,9 +15,11 @@ type CardOpt = {
   usageId?: string;
   holderName?: string;
   applicantName?: string;
+  pickupType?: 'SELF' | 'PROXY' | string;
   place?: string;
   purpose?: string;
   expectedReturnAt?: string;
+  expectedReturnTime?: string;
   reserved?: boolean;
   reservedBy?: string;
   reservedAt?: string;
@@ -83,6 +85,32 @@ function isCheckoutPendingCard(card: CardOpt | null) {
   return String(card?.usageStatus || '').toUpperCase() === 'CHECKOUT_PENDING';
 }
 
+/** 수령대기 건의 기존 기안자 / 기존 대리수령자(본인수령이면 빈값) */
+function pendingExisting(card: CardOpt) {
+  const applicant = String(card.applicantName || '').trim();
+  const holder = String(card.holderName || '').trim();
+  const isProxy = card.pickupType
+    ? String(card.pickupType).toUpperCase() === 'PROXY'
+    : Boolean(holder && holder !== applicant);
+  return { applicant, proxy: isProxy ? holder : '' };
+}
+
+const DEFAULT_RETURN_TIME = '18:00';
+
+/** 완료 메시지의 변경 부분(→ 이후)만 파란 굵은 글씨로 강조 */
+function highlightChanges(message: string) {
+  const parts = String(message || '').split(/(→[^.()]*)/g);
+  return parts.map((part, i) =>
+    part.startsWith('→') ? (
+      <span key={i} className="font-semibold text-blue-600">
+        {part}
+      </span>
+    ) : (
+      <span key={i}>{part}</span>
+    )
+  );
+}
+
 type FlowMode = 'checkout' | 'return';
 type Step = 'landing' | 'mode' | 'dept' | 'name' | 'cards' | 'form' | 'done';
 
@@ -109,6 +137,7 @@ export default function CorpCardOnsiteModule() {
   const [place, setPlace] = useState('');
   const [purpose, setPurpose] = useState('');
   const [expectedReturnAt, setExpectedReturnAt] = useState('');
+  const [expectedReturnTime, setExpectedReturnTime] = useState(DEFAULT_RETURN_TIME);
   const [amount, setAmount] = useState('');
   const [pickupMode, setPickupMode] = useState<'SELF' | 'PROXY'>('SELF');
   const [applicantMemberId, setApplicantMemberId] = useState('');
@@ -190,6 +219,7 @@ export default function CorpCardOnsiteModule() {
     setPlace('');
     setPurpose('');
     setExpectedReturnAt('');
+    setExpectedReturnTime(DEFAULT_RETURN_TIME);
     setAmount('');
     setPickupMode('SELF');
     setApplicantMemberId('');
@@ -225,6 +255,9 @@ export default function CorpCardOnsiteModule() {
     setPlace(String(c.place || '').trim());
     setPurpose(String(c.purpose || '').trim());
     setExpectedReturnAt(pending ? String(c.expectedReturnAt || '').trim() : '');
+    setExpectedReturnTime(
+      (pending && String(c.expectedReturnTime || '').trim()) || DEFAULT_RETURN_TIME
+    );
     setAmount('');
     setApplicantMemberId('');
     if (pending && member) {
@@ -240,6 +273,14 @@ export default function CorpCardOnsiteModule() {
   const submit = async () => {
     if (!card || !member) return;
     const isPendingChange = !isReturn && isCheckoutPendingCard(card);
+    if (
+      isPendingChange &&
+      pickupMode === 'PROXY' &&
+      pendingExisting(card).applicant === member.name
+    ) {
+      setError('기안자 본인은 대리수령자가 될 수 없습니다. 기안자 본인을 선택해 주세요.');
+      return;
+    }
     if (
       !isReturn &&
       !isPendingChange &&
@@ -286,7 +327,9 @@ export default function CorpCardOnsiteModule() {
                 userId: member.id,
                 place,
                 purpose,
-                expectedReturnAt,
+                expectedReturnAt: expectedReturnAt
+                  ? `${expectedReturnAt}T${expectedReturnTime || DEFAULT_RETURN_TIME}`
+                  : '',
                 pickupType: pickupMode,
                 ...(applicant
                   ? {
@@ -345,7 +388,7 @@ export default function CorpCardOnsiteModule() {
   const formReady = isReturn
     ? Boolean(place.trim() && purpose.trim() && digitsOnly(amount))
     : pendingPickupChange
-      ? Boolean(place.trim() && purpose.trim())
+      ? Boolean(place.trim() && purpose.trim() && expectedReturnAt)
       : Boolean(
           place.trim() &&
             purpose.trim() &&
@@ -624,7 +667,14 @@ export default function CorpCardOnsiteModule() {
               </button>
             </div>
             <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs">
-              <div className="font-medium text-emerald-900">{card.name}</div>
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-medium text-emerald-900 min-w-0 truncate">{card.name}</div>
+                {pendingPickupChange ? (
+                  <span className="shrink-0 rounded-md border border-emerald-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">
+                    신청내역
+                  </span>
+                ) : null}
+              </div>
               <div className="text-emerald-700/80 mt-0.5">
                 {unitName} · {member.name} · ****{card.last4}
               </div>
@@ -632,22 +682,11 @@ export default function CorpCardOnsiteModule() {
                 <div className="mt-2 text-[11px] text-amber-900 leading-relaxed space-y-0.5">
                   <p>
                     기안:{' '}
-                    <span className="font-medium">
-                      {String(card.applicantName || '').trim() || '-'}
-                    </span>
+                    <span className="font-medium">{pendingExisting(card).applicant || '-'}</span>
                   </p>
                   <p>
                     대리수령:{' '}
-                    <span className="font-medium">
-                      {String(card.holderName || '').trim() || '-'}
-                    </span>
-                    {' → '}
-                    <span className="font-medium">
-                      {member.name}
-                      {String(card.holderName || '').trim() !== member.name
-                        ? '(변경)'
-                        : ''}
-                    </span>
+                    <span className="font-medium">{pendingExisting(card).proxy || '없음'}</span>
                   </p>
                 </div>
               ) : null}
@@ -682,35 +721,60 @@ export default function CorpCardOnsiteModule() {
                 placeholder=""
               />
             </label>
-            {!isReturn && !pendingPickupChange ? (
-              <label className="block space-y-1.5">
-                <span className="text-[11px] text-slate-600">반납예정일</span>
-                <input
-                  type="date"
-                  value={expectedReturnAt}
-                  min={minReturnDate}
-                  onChange={(e) => setExpectedReturnAt(e.target.value)}
-                  onClick={(e) => {
-                    const el = e.currentTarget;
-                    try {
-                      el.showPicker?.();
-                    } catch {
-                      /* native picker unavailable */
-                    }
-                  }}
-                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm text-slate-900 outline-none focus:border-emerald-500 cursor-pointer"
-                />
-              </label>
-            ) : null}
-            {pendingPickupChange && card.expectedReturnAt ? (
-              <p className="text-[11px] text-slate-500">
-                반납예정일 {card.expectedReturnAt} (기존 신청 유지)
-              </p>
+            {!isReturn ? (
+              <div className="space-y-1.5">
+                <span className="block text-[11px] text-slate-600">
+                  반납예정일
+                  {pendingPickupChange &&
+                  card.expectedReturnAt &&
+                  (expectedReturnAt !== card.expectedReturnAt ||
+                    expectedReturnTime !== (card.expectedReturnTime || DEFAULT_RETURN_TIME)) ? (
+                    <span className="ml-1 font-semibold text-blue-700">
+                      (기존 {card.expectedReturnAt}
+                      {card.expectedReturnTime ? ` ${card.expectedReturnTime}` : ''} → 변경)
+                    </span>
+                  ) : null}
+                </span>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="date"
+                    aria-label="반납예정 날짜"
+                    value={expectedReturnAt}
+                    min={minReturnDate}
+                    onChange={(e) => setExpectedReturnAt(e.target.value)}
+                    onClick={(e) => {
+                      const el = e.currentTarget;
+                      try {
+                        el.showPicker?.();
+                      } catch {
+                        /* native picker unavailable */
+                      }
+                    }}
+                    className="min-w-0 flex-[3] rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm text-slate-900 outline-none focus:border-emerald-500 cursor-pointer"
+                  />
+                  <input
+                    type="time"
+                    aria-label="반납예정 시간"
+                    step={600}
+                    value={expectedReturnTime}
+                    onChange={(e) => setExpectedReturnTime(e.target.value || DEFAULT_RETURN_TIME)}
+                    onClick={(e) => {
+                      const el = e.currentTarget;
+                      try {
+                        el.showPicker?.();
+                      } catch {
+                        /* native picker unavailable */
+                      }
+                    }}
+                    className="min-w-0 flex-[2] rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm text-slate-900 outline-none focus:border-emerald-500 cursor-pointer tabular-nums"
+                  />
+                </div>
+              </div>
             ) : null}
             {!isReturn ? (
               <div className="space-y-2">
-                <span className="text-[11px] text-slate-600">
-                  카드 받으러 온 분({member?.name || '선택 이름'})
+                <span className="block text-[12px] font-semibold text-blue-600">
+                  현장 카드 수령자({member?.name || '선택 이름'})
                 </span>
                 <div className="flex items-center gap-2">
                   <button
@@ -739,6 +803,27 @@ export default function CorpCardOnsiteModule() {
                     대리수령
                   </button>
                 </div>
+                {pendingPickupChange ? (
+                  <div className="rounded-xl border border-blue-100 bg-blue-50/60 px-3 py-2 text-[12px] font-medium text-slate-700 leading-relaxed space-y-0.5">
+                    {pickupMode === 'SELF' ? (
+                      <>
+                        <p>
+                          기존 기안 ({pendingExisting(card).applicant || '-'}) →{' '}
+                          <span className="font-bold text-blue-700">변경 ({member.name})</span>
+                        </p>
+                        <p>
+                          기존 대리수령 ({pendingExisting(card).proxy || '없음'}) →{' '}
+                          <span className="font-bold text-blue-700">없음</span>
+                        </p>
+                      </>
+                    ) : (
+                      <p>
+                        기존 대리수령 ({pendingExisting(card).proxy || '없음'}) →{' '}
+                        <span className="font-bold text-blue-700">변경 ({member.name})</span>
+                      </p>
+                    )}
+                  </div>
+                ) : null}
                 {!pendingPickupChange && pickupMode === 'PROXY' ? (
                   <label className="block space-y-1.5 pt-1">
                     <span className="text-[11px] text-slate-600">
@@ -786,7 +871,9 @@ export default function CorpCardOnsiteModule() {
             <div className="mx-auto w-14 h-14 rounded-full bg-emerald-50 border border-emerald-200 flex items-center justify-center text-2xl text-emerald-700">
               ✓
             </div>
-            <p className="text-sm text-slate-800 leading-relaxed px-2">{doneMsg}</p>
+            <p className="text-sm text-slate-800 leading-relaxed px-2">
+              {highlightChanges(doneMsg)}
+            </p>
             <p className="text-[11px] text-slate-500">
               {isReturn
                 ? '담당자 반납 확인 후 처리가 완료됩니다.'

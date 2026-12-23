@@ -9,6 +9,8 @@ import {
   isParkingAllDayCategory,
   normalizeParkingCategory,
   parkingProxyReceiveLabel,
+  parkingPurposeOptionStyle,
+  parkingPurposeSelectStyle,
 } from '@/lib/parking-permit';
 
 type UnitOpt = { id: string; name: string };
@@ -608,11 +610,12 @@ export default function ParkingOnsiteModule() {
                   setPurposeSelect(e.target.value);
                   if (e.target.value !== PARKING_PURPOSE_CUSTOM) setPurposeCustom('');
                 }}
+                style={parkingPurposeSelectStyle(purposeSelect)}
                 className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-900 outline-none focus:border-amber-500"
               >
                 <option value="">선택</option>
                 {PARKING_PURPOSE_OPTIONS.map((opt) => (
-                  <option key={opt} value={opt}>
+                  <option key={opt} value={opt} style={parkingPurposeOptionStyle(opt)}>
                     {opt}
                   </option>
                 ))}
