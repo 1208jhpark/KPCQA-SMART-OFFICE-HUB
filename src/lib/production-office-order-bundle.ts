@@ -289,22 +289,10 @@ function fillDeptOrderQuoteSheet(ws: XLSX.WorkSheet, items: QuoteItem[]) {
   }
 
   const productTotal = items.reduce((s, it) => s + it.sum, 0);
-  const shipping = dreamDepotShippingFee(productTotal);
-  if (shipIdx >= 0 && colOf.sum != null) {
-    setSheetCell(ws, shipIdx, colOf.sum, shipping);
-  }
+  // 회사로 무료배송 — 배송료 줄 없음, 결제금액 = 품목 합계
   if (payIdx >= 0 && colOf.sum != null) {
-    setSheetCell(ws, payIdx, colOf.sum, productTotal + (shipIdx >= 0 ? shipping : 0));
+    setSheetCell(ws, payIdx, colOf.sum, productTotal);
   }
-}
-
-/** 드림디포: 5만원 이상 무료배송, 미만 3,000원 (도서·산간·업체배송 별도 제외) */
-const DREAM_DEPOT_FREE_SHIPPING_MIN = 50000;
-const DREAM_DEPOT_SHIPPING_FEE = 3000;
-
-export function dreamDepotShippingFee(productTotal: number): number {
-  if (!(productTotal > 0)) return 0;
-  return productTotal >= DREAM_DEPOT_FREE_SHIPPING_MIN ? 0 : DREAM_DEPOT_SHIPPING_FEE;
 }
 
 const DREAM_DEPOT_LABEL_FILL = 'C0C0C0';
@@ -353,19 +341,18 @@ function buildDreamDepotTemplateSheet(): XLSX.WorkSheet {
   put('J10', '수량', DREAM_DEPOT_HEADER_FILL);
   put('K10', '합계(원)', DREAM_DEPOT_HEADER_FILL);
   // 11행 = 품목 1칸(부족하면 fillDeptOrderQuoteSheet가 아래로 늘림)
-  put('A12', '배 송 료');
-  put('A13', '결 제 금 액');
+  put('A12', '결 제 금 액');
 
   const r = XLSX.utils.decode_range;
   ws['!merges'] = [
     'A1:K1', 'B4:E4', 'H4:K4', 'B5:C5', 'H5:I5', 'B6:E6', 'H6:K6',
-    'B7:C7', 'H7:I7', 'B8:C8', 'H8:I8', 'C10:H10', 'C11:H11', 'A12:J12', 'A13:J13',
+    'B7:C7', 'H7:I7', 'B8:C8', 'H8:I8', 'C10:H10', 'C11:H11', 'A12:J12',
   ].map(r);
   ws['!cols'] = [6.625, 9.625, 5.625, 6.625, 14.625, 3.625, 6.625, 3.625, 11.625, 6.625, 14.625].map(
     (width) => ({ width })
   );
-  ws['!rows'] = [50.1, 35.1, 24, 33, 33, 33, 33, 33, 15, 30, 21.95, 24, 24].map((hpt) => ({ hpt }));
-  ws['!ref'] = 'A1:K13';
+  ws['!rows'] = [50.1, 35.1, 24, 33, 33, 33, 33, 33, 15, 30, 21.95, 24].map((hpt) => ({ hpt }));
+  ws['!ref'] = 'A1:K12';
   return ws;
 }
 
@@ -380,10 +367,8 @@ function buildPlainOrderSheet(items: QuoteItem[]): XLSX.WorkSheet {
     aoa.push([i + 1, it.code, it.name, it.price, it.qty, it.sum]);
   });
   const productTotal = items.reduce((s, it) => s + it.sum, 0);
-  const shipping = dreamDepotShippingFee(productTotal);
   aoa.push([]);
-  aoa.push(['', '', '배송료', '', '', shipping]);
-  aoa.push(['', '', '결제금액', '', '', productTotal + shipping]);
+  aoa.push(['', '', '결제금액', '', '', productTotal]);
   const ws = XLSX.utils.aoa_to_sheet(aoa);
   ws['!cols'] = [
     { wch: 6 },
