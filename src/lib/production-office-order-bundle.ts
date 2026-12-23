@@ -807,11 +807,23 @@ function paintOriginalSheet(dest: ExcelWorkbook, src: XLSX.WorkSheet, name: stri
     lastC = Math.max(lastC, m.e.c);
   }
 
-  const footerRowIdx = new Set<number>();
-  sheetToAoa(src).forEach((row, r) => {
-    const text = compactText((Array.isArray(row) ? row : []).join(''));
-    if (text.includes('배송료') || text.includes('결제금액')) footerRowIdx.add(r);
+  const srcAoa = sheetToAoa(src);
+  const hdrIdx = findHeaderRowIndex(srcAoa);
+  const hdrColOf: Partial<Record<AggKey, number>> = {};
+  (hdrIdx >= 0 && Array.isArray(srcAoa[hdrIdx]) ? srcAoa[hdrIdx] : []).forEach((h, i) => {
+    const key = mapHeaderKey(h);
+    if (key && hdrColOf[key] == null) hdrColOf[key] = i;
   });
+  const noCol = hdrColOf.no ?? -1;
+  const codeCol = hdrColOf.code ?? -1;
+  const qtyCol = hdrColOf.qty ?? -1;
+  const sumCol = hdrColOf.sum ?? -1;
+  const footerRowIdx = new Set<number>();
+  srcAoa.forEach((row, r) => {
+    const text = compactText((Array.isArray(row) ? row : []).join(''));
+    if (r > hdrIdx && (text.includes('배송료') || text.includes('결제금액'))) footerRowIdx.add(r);
+  });
+  const lastDataRow = footerRowIdx.size > 0 ? Math.max(...Array.from(footerRowIdx)) : hdrIdx;
 
   for (const key of Object.keys(src)) {
     if (key.startsWith('!')) continue;
@@ -834,7 +846,7 @@ function paintOriginalSheet(dest: ExcelWorkbook, src: XLSX.WorkSheet, name: stri
     }
     const text = compactText(cell.w || cell.v || '');
     if (text === '거래명세서' || text === '견적서') {
-      dCell.font = { name: '맑은 고딕', size: 16, underline: true };
+      dCell.font = { name: '맑은 고딕', size: 20, underline: true };
       dCell.alignment = { horizontal: 'center', vertical: 'middle' };
     } else if (text === 'Dreamdepot') {
       dCell.font = { name: 'Cooper Black', size: 20 };
@@ -856,16 +868,33 @@ function paintOriginalSheet(dest: ExcelWorkbook, src: XLSX.WorkSheet, name: stri
       };
     }
 
-    // 1~10행(0-based 0~9) 볼드, 4~10행(0-based 3~9) 가운데 정렬
-    if (addr.r <= 9) {
-      dCell.font = { ...(dCell.font || {}), bold: true };
-    }
-    // 배송료·결제금액 줄(위치가 품목 수에 따라 달라짐)도 가운데 정렬
+    // 서식: 1~10행 볼드 / 4~10행 가운데·10pt / 품목행~결제금액행 10pt
     const isFooterRowCell = footerRowIdx.has(addr.r);
-    if ((addr.r >= 3 && addr.r <= 9) || isFooterRowCell) {
+    const inInfoBlock = addr.r >= 3 && addr.r <= 9;
+    const inDataBlock = addr.r > hdrIdx && addr.r <= lastDataRow && hdrIdx >= 0;
+    const prevFont = dCell.font || {};
+    dCell.font = {
+      ...prevFont,
+      name: prevFont.name || '맑은 고딕',
+      // 1행 견적서 제목은 볼드 없음 (2~10행·배송료·결제금액만 볼드)
+      ...((addr.r >= 1 && addr.r <= 9) || isFooterRowCell ? { bold: true } : { bold: false }),
+      ...(addr.r === 0 ? { size: 20 } : {}),
+      ...(inInfoBlock || inDataBlock ? { size: 10 } : {}),
+    };
+    if (inInfoBlock) {
+      dCell.alignment = { ...(dCell.alignment || {}), horizontal: 'center', vertical: 'middle' };
+    } else if (isFooterRowCell) {
+      // 라벨(배송료·결제금액)은 가운데, 합계금액은 오른쪽
       dCell.alignment = {
         ...(dCell.alignment || {}),
-        horizontal: 'center',
+        horizontal: addr.c === sumCol ? 'right' : 'center',
+        vertical: 'middle',
+      };
+    } else if (inDataBlock) {
+      const centered = addr.c === noCol || addr.c === codeCol || addr.c === qtyCol;
+      dCell.alignment = {
+        ...(dCell.alignment || {}),
+        horizontal: centered ? 'center' : typeof cell.v === 'number' ? 'right' : 'left',
         vertical: 'middle',
       };
     }
