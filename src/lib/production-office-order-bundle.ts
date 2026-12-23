@@ -289,10 +289,22 @@ function fillDeptOrderQuoteSheet(ws: XLSX.WorkSheet, items: QuoteItem[]) {
   }
 
   const productTotal = items.reduce((s, it) => s + it.sum, 0);
-  // 결제금액 = 순수 품목 합계 (배송료 미포함)
-  if (payIdx >= 0 && colOf.sum != null) {
-    setSheetCell(ws, payIdx, colOf.sum, productTotal);
+  const shipping = dreamDepotShippingFee(productTotal);
+  if (shipIdx >= 0 && colOf.sum != null) {
+    setSheetCell(ws, shipIdx, colOf.sum, shipping);
   }
+  if (payIdx >= 0 && colOf.sum != null) {
+    setSheetCell(ws, payIdx, colOf.sum, productTotal + (shipIdx >= 0 ? shipping : 0));
+  }
+}
+
+/** 드림디포: 5만원 이상 무료배송, 미만 3,000원 (도서·산간·업체배송 별도 제외) */
+const DREAM_DEPOT_FREE_SHIPPING_MIN = 50000;
+const DREAM_DEPOT_SHIPPING_FEE = 3000;
+
+export function dreamDepotShippingFee(productTotal: number): number {
+  if (!(productTotal > 0)) return 0;
+  return productTotal >= DREAM_DEPOT_FREE_SHIPPING_MIN ? 0 : DREAM_DEPOT_SHIPPING_FEE;
 }
 
 const DREAM_DEPOT_LABEL_FILL = 'C0C0C0';
@@ -307,7 +319,7 @@ function issueDateLabel() {
 const DREAM_DEPOT_PARTY_ROWS = { start: 3, end: 7 };
 const DREAM_DEPOT_GAP_COL = 5;
 
-/** 드림디포 견적서와 같은 칸 구성의 빈 양식 (배송료 줄 없음) */
+/** 드림디포 견적서와 같은 칸 구성의 빈 양식 */
 function buildDreamDepotTemplateSheet(): XLSX.WorkSheet {
   const ws: XLSX.WorkSheet = {};
   const put = (addr: string, v: string, fill?: string) => {
@@ -341,18 +353,19 @@ function buildDreamDepotTemplateSheet(): XLSX.WorkSheet {
   put('J10', '수량', DREAM_DEPOT_HEADER_FILL);
   put('K10', '합계(원)', DREAM_DEPOT_HEADER_FILL);
   // 11행 = 품목 1칸(부족하면 fillDeptOrderQuoteSheet가 아래로 늘림)
-  put('A12', '결 제 금 액');
+  put('A12', '배 송 료');
+  put('A13', '결 제 금 액');
 
   const r = XLSX.utils.decode_range;
   ws['!merges'] = [
     'A1:K1', 'B4:E4', 'H4:K4', 'B5:C5', 'H5:I5', 'B6:E6', 'H6:K6',
-    'B7:C7', 'H7:I7', 'B8:C8', 'H8:I8', 'C10:H10', 'C11:H11', 'A12:J12',
+    'B7:C7', 'H7:I7', 'B8:C8', 'H8:I8', 'C10:H10', 'C11:H11', 'A12:J12', 'A13:J13',
   ].map(r);
   ws['!cols'] = [6.625, 9.625, 5.625, 6.625, 14.625, 3.625, 6.625, 3.625, 11.625, 6.625, 14.625].map(
     (width) => ({ width })
   );
-  ws['!rows'] = [50.1, 35.1, 24, 33, 33, 33, 33, 33, 15, 30, 21.95, 24].map((hpt) => ({ hpt }));
-  ws['!ref'] = 'A1:K12';
+  ws['!rows'] = [50.1, 35.1, 24, 33, 33, 33, 33, 33, 15, 30, 21.95, 24, 24].map((hpt) => ({ hpt }));
+  ws['!ref'] = 'A1:K13';
   return ws;
 }
 
@@ -367,8 +380,10 @@ function buildPlainOrderSheet(items: QuoteItem[]): XLSX.WorkSheet {
     aoa.push([i + 1, it.code, it.name, it.price, it.qty, it.sum]);
   });
   const productTotal = items.reduce((s, it) => s + it.sum, 0);
+  const shipping = dreamDepotShippingFee(productTotal);
   aoa.push([]);
-  aoa.push(['', '', '결제금액', '', '', productTotal]);
+  aoa.push(['', '', '배송료', '', '', shipping]);
+  aoa.push(['', '', '결제금액', '', '', productTotal + shipping]);
   const ws = XLSX.utils.aoa_to_sheet(aoa);
   ws['!cols'] = [
     { wch: 6 },
@@ -792,6 +807,12 @@ function paintOriginalSheet(dest: ExcelWorkbook, src: XLSX.WorkSheet, name: stri
     lastC = Math.max(lastC, m.e.c);
   }
 
+  const footerRowIdx = new Set<number>();
+  sheetToAoa(src).forEach((row, r) => {
+    const text = compactText((Array.isArray(row) ? row : []).join(''));
+    if (text.includes('배송료') || text.includes('결제금액')) footerRowIdx.add(r);
+  });
+
   for (const key of Object.keys(src)) {
     if (key.startsWith('!')) continue;
     const cell = src[key] as XLSX.CellObject | undefined;
@@ -815,6 +836,12 @@ function paintOriginalSheet(dest: ExcelWorkbook, src: XLSX.WorkSheet, name: stri
     if (text === '거래명세서' || text === '견적서') {
       dCell.font = { name: '맑은 고딕', size: 16, underline: true };
       dCell.alignment = { horizontal: 'center', vertical: 'middle' };
+    } else if (text === 'Dreamdepot') {
+      dCell.font = { name: 'Cooper Black', size: 20 };
+      dCell.alignment = { horizontal: 'left', vertical: 'middle' };
+    } else if (text.startsWith('발행일')) {
+      // K열이 좁아 왼쪽 정렬이면 오른쪽 여백 밖으로 넘침 → 빈 J열 쪽으로 넘기도록
+      dCell.alignment = { horizontal: 'right', vertical: 'middle', wrapText: false };
     } else if (
       addr.r >= DREAM_DEPOT_PARTY_ROWS.start &&
       addr.r <= DREAM_DEPOT_PARTY_ROWS.end
@@ -826,6 +853,20 @@ function paintOriginalSheet(dest: ExcelWorkbook, src: XLSX.WorkSheet, name: stri
         vertical: 'middle',
         wrapText: false,
         horizontal: typeof cell.v === 'number' ? 'right' : 'left',
+      };
+    }
+
+    // 1~10행(0-based 0~9) 볼드, 4~10행(0-based 3~9) 가운데 정렬
+    if (addr.r <= 9) {
+      dCell.font = { ...(dCell.font || {}), bold: true };
+    }
+    // 배송료·결제금액 줄(위치가 품목 수에 따라 달라짐)도 가운데 정렬
+    const isFooterRowCell = footerRowIdx.has(addr.r);
+    if ((addr.r >= 3 && addr.r <= 9) || isFooterRowCell) {
+      dCell.alignment = {
+        ...(dCell.alignment || {}),
+        horizontal: 'center',
+        vertical: 'middle',
       };
     }
   }
