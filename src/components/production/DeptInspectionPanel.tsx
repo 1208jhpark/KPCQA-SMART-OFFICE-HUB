@@ -316,6 +316,12 @@ export default function DeptInspectionPanel() {
   const [fileBundleBusyId, setFileBundleBusyId] = useState<string | null>(null);
   /** 그룹웨어 메일 바로가기: 본문 복사 + 발주파일 다운로드 */
   const [mailOpenBusy, setMailOpenBusy] = useState(false);
+  /** 메일 바로가기 준비 결과 — 확인을 누르면 그룹웨어 메일 창을 연다 */
+  const [mailNotice, setMailNotice] = useState<{
+    notes: string[];
+    url: string;
+    settlement?: { batchId: string; rows: OrderBatch[] };
+  } | null>(null);
   /** 수령완료(또는 직발송으로 묶음 VERIFIED) 후 명세대조 이관 여부 확인 */
   const [settlementOfferBatch, setSettlementOfferBatch] = useState<OrderBatch | null>(null);
   /** 발주확정(송부완료) 취소 여부 확인 */
@@ -1406,7 +1412,7 @@ export default function DeptInspectionPanel() {
             emailBody,
           ].join('\n')
         );
-        notes.push('수신·제목·본문이 클립보드에 복사되었습니다. 그룹웨어 메일에서 Ctrl+V로 붙여넣으세요.');
+        notes.push('수신·제목·본문이 클립보드에 복사되었습니다.\n그룹웨어 메일에서 Ctrl+V로 붙여넣으세요.');
       } catch {
         notes.push('클립보드 복사에 실패했습니다. 미리보기에서 직접 복사해 주세요.');
       }
@@ -1440,7 +1446,7 @@ export default function DeptInspectionPanel() {
         mailSettings.mailShortcutUrl,
         currentUser?.email || currentUser?.userEmail || ''
       );
-      window.open(url, '_blank', 'noopener,noreferrer');
+      let settlement: { batchId: string; rows: OrderBatch[] } | undefined;
 
       // 메일 바로가기와 함께 발주메일 송부완료(오늘) 처리 — 미리보기 모달은 Access 허용
       const { allDispatched: alreadySent } = getBatchDispatchState(batchForMail);
@@ -1453,7 +1459,7 @@ export default function DeptInspectionPanel() {
         if (ok) {
           notes.push('발주메일 송부완료로 기록했습니다. (오늘 날짜)');
           const rows = await fetchData();
-          offerSettlementAfterReceive(batchForMail.id, rows);
+          settlement = { batchId: batchForMail.id, rows };
         } else {
           notes.push(
             '발주메일 송부완료 자동 기록에 실패했습니다. 「→발주메일 송부 · 발주완료」로 다시 처리해 주세요.'
@@ -1461,9 +1467,18 @@ export default function DeptInspectionPanel() {
         }
       }
 
-      alert(notes.join('\n\n'));
+      setMailNotice({ notes, url, settlement });
     } finally {
       setMailOpenBusy(false);
+    }
+  };
+
+  const handleConfirmMailNotice = () => {
+    if (!mailNotice) return;
+    window.open(mailNotice.url, '_blank', 'noopener,noreferrer');
+    setMailNotice(null);
+    if (mailNotice.settlement) {
+      offerSettlementAfterReceive(mailNotice.settlement.batchId, mailNotice.settlement.rows);
     }
   };
 
@@ -3015,6 +3030,52 @@ export default function DeptInspectionPanel() {
           </div>
         </div>
       )}
+
+      {mailNotice &&
+        createPortal(
+          <div className="fixed inset-0 z-[150] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-[1px]">
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="mail-notice-title"
+              className="w-full max-w-md rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
+            >
+              <div className="px-6 pt-6 pb-4 space-y-3">
+                <h3 id="mail-notice-title" className="text-base font-black text-slate-900 leading-snug">
+                  메일 발송 준비 안내
+                </h3>
+                <ul className="space-y-2">
+                  {mailNotice.notes.map((note) => (
+                    <li
+                      key={note}
+                      className={`rounded-lg px-3 py-2 text-[13px] font-medium leading-relaxed whitespace-pre-line ${
+                        note.includes('실패')
+                          ? 'bg-rose-50 text-rose-700'
+                          : 'bg-slate-50 text-slate-700'
+                      }`}
+                    >
+                      {note}
+                    </li>
+                  ))}
+                </ul>
+                <p className="text-[11px] font-medium text-slate-400">
+                  확인을 누르면 그룹웨어 메일 창이 열립니다.
+                </p>
+              </div>
+              <div className="px-6 pb-6 flex items-center justify-end">
+                <button
+                  type="button"
+                  autoFocus
+                  onClick={handleConfirmMailNotice}
+                  className="min-w-[5rem] px-5 py-2.5 rounded-xl text-xs font-black bg-indigo-600 text-white hover:bg-indigo-700 transition-colors"
+                >
+                  확인
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
 
       {groupwareApprovalEditor != null && (
         <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-900/50 p-4">

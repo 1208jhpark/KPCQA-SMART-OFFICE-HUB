@@ -1333,7 +1333,7 @@ export default function WorkBoardModule() {
 
         <div className="flex-1 min-h-0 grid grid-cols-1 xl:grid-cols-[minmax(320px,0.95fr)_minmax(0,1.35fr)] gap-4 overflow-y-auto xl:overflow-hidden">
           <section className="min-h-0 xl:h-full bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
-            <div className="px-4 py-2.5 min-h-[3.25rem] border-b border-slate-800 bg-slate-700 flex flex-wrap items-center justify-between gap-3 shrink-0">
+            <div className="px-4 py-[8.5px] min-h-[49px] border-b border-slate-800 bg-slate-700 flex flex-wrap items-center justify-between gap-3 shrink-0">
               <div className="min-w-0">
                 <div className="flex items-center gap-x-2 min-w-0">
                   {unitName ? (
@@ -1543,8 +1543,9 @@ export default function WorkBoardModule() {
             </div>
           </section>
 
-          <section className="min-h-0 xl:h-full flex flex-col gap-2 overflow-hidden">
-            <div className="shrink-0 space-y-1">
+          <section className="min-h-0 xl:h-full flex flex-col overflow-hidden">
+            {/* 좌측 워크 보드 헤더(테두리 1px + 49px)와 아래 선을 맞춤 */}
+            <div className="shrink-0 flex flex-col justify-between gap-0.5 min-h-[50px] pb-1">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0 flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
                   <h2 className="text-[16px] font-semibold text-slate-900 leading-tight shrink-0">
@@ -1597,7 +1598,7 @@ export default function WorkBoardModule() {
                   </button>
                 </div>
               </div>
-              <p className="text-[11px] text-slate-500 leading-snug">
+              <p className="text-[11px] text-slate-500 leading-tight">
                 프로젝트 세부분야 상태에 따라 진행중&gt;완료로 이동합니다. ⋮⋮ 로 위 아래 순서를 바꿀 수 있습니다.
               </p>
             </div>
@@ -1623,7 +1624,7 @@ export default function WorkBoardModule() {
                         type="button"
                         onClick={() => openCreate()}
                         disabled={saving}
-                        className="shrink-0 h-6 px-2 rounded-md bg-slate-700 text-[10px] font-medium text-white hover:bg-slate-600 disabled:opacity-50"
+                        className="shrink-0 h-[18px] px-2 rounded bg-indigo-600 text-[10px] leading-none font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
                       >
                         + 추가
                       </button>

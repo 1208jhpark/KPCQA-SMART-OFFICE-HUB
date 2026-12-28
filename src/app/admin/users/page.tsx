@@ -132,7 +132,13 @@ export default function AdminUsersPage() {
     }
   };
 
-  useEffect(() => { fetchData(); }, []);
+  useEffect(() => {
+    // 홈 비밀번호 재설정 알람에서 진입하면 요청건 필터로 열기
+    if (new URLSearchParams(window.location.search).get('filter') === 'PW_RESET') {
+      setActiveFilter('PW_RESET');
+    }
+    fetchData();
+  }, []);
 
   // [인라인 및 모달 수정 통합 처리 함수]
   const handleUpdate = async (userId: string, payload: any) => {

@@ -15,7 +15,7 @@ export default function ScheduleDashboardModule() {
   );
 
   return (
-    <div className="h-[calc(100dvh-3.5rem)] bg-slate-50 font-sans flex flex-col overflow-hidden">
+    <div className="h-full bg-slate-50 font-sans flex flex-col overflow-hidden">
       <div className="w-full max-w-[1760px] mx-auto flex-1 min-h-0 flex flex-col px-4 md:px-6 pt-5 pb-5 gap-4">
         <ScheduleBoardMembers
           shareLabel="공유일정을 공유하는 사람"
@@ -28,7 +28,7 @@ export default function ScheduleDashboardModule() {
           }
         />
         <div className="flex-1 min-h-0">
-          <DeptSharedCalendar focus={focus} />
+          <DeptSharedCalendar focus={focus} topAccent />
         </div>
       </div>
     </div>

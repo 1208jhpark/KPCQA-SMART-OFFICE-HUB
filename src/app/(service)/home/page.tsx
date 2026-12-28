@@ -1,7 +1,8 @@
 'use client';
   
-import { useLayoutEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import Link from 'next/link';
+import { isSystemLv1User } from '@/lib/permission-utils';
 import { resolveEntryHref } from '@/lib/resolve-entry-href';
 import {
   readHomeConfigCache,
@@ -15,6 +16,27 @@ export default function ServiceHomePage() {
   const [user, setUser] = useState<any>(null);
   const [unitsList, setUnitsList] = useState<any[]>([]);
   const [bootReady, setBootReady] = useState(false);
+  const [pwResetCount, setPwResetCount] = useState(0);
+  const isLv1 = isSystemLv1User(user);
+
+  useEffect(() => {
+    if (!isLv1) {
+      setPwResetCount(0);
+      return;
+    }
+    let cancelled = false;
+    fetch('/api/admin/users/password-reset-requests', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled) setPwResetCount(Number(data?.count) || 0);
+      })
+      .catch(() => {
+        if (!cancelled) setPwResetCount(0);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isLv1]);
   
   const fetchData = async () => {
     try {
@@ -108,8 +130,26 @@ export default function ServiceHomePage() {
         <div className="absolute top-[30%] left-[25%] w-[50%] h-[50%] bg-violet-100/30 blur-[130px] rounded-full" />
       </div>
   
+      {isLv1 && pwResetCount > 0 ? (
+        <div className="relative z-10 shrink-0 w-full max-w-[1600px] px-8 md:px-16 mt-5 flex justify-center">
+          <Link
+            href="/admin/users?filter=PW_RESET"
+            className="flex items-center gap-3 w-full max-w-xl px-4 py-3 rounded-xl border border-amber-300 bg-amber-50 text-amber-900 shadow-sm transition-colors hover:bg-amber-100"
+          >
+            <span className="relative flex w-2.5 h-2.5 shrink-0">
+              <span className="absolute inline-flex w-full h-full rounded-full bg-amber-400 opacity-75 animate-ping" />
+              <span className="relative inline-flex w-2.5 h-2.5 rounded-full bg-amber-500" />
+            </span>
+            <span className="flex-1 text-sm font-medium">
+              비밀번호 재설정 요청이 <strong className="font-bold">{pwResetCount}건</strong> 있습니다
+            </span>
+            <span className="shrink-0 text-xs font-semibold text-amber-700">확인하기 →</span>
+          </Link>
+        </div>
+      ) : null}
+
       {/* Hero Section */}
-      <header className={`relative z-10 shrink-0 w-full max-w-[1600px] px-8 md:px-16 mt-16 md:mt-20 ${isVertical ? 'text-left' : 'text-center'}`}>
+      <header className={`relative z-10 shrink-0 w-full max-w-[1600px] px-8 md:px-16 ${isLv1 && pwResetCount > 0 ? 'mt-8 md:mt-10' : 'mt-16 md:mt-20'} ${isVertical ? 'text-left' : 'text-center'}`}>
         {String(config.tagline || '').trim() ? (
           <div className={`inline-flex items-center space-x-2 px-3 py-1 rounded-full bg-white/60 backdrop-blur-sm border border-slate-200/80 text-[10px] font-black text-indigo-600 tracking-wide mb-5 shadow-sm ${!isVertical && 'mx-auto'}`}>
             <span className="w-1.5 h-1.5 bg-indigo-500 rounded-full animate-pulse" />

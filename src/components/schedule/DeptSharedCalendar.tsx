@@ -1186,10 +1186,16 @@ type PurposeEditState =
 
 export default function DeptSharedCalendar({
   focus = null,
+  topAccent = false,
 }: {
   /** 검색 결과 선택 시 해당 날짜로 이동 · Detail 강조 */
   focus?: { date: string; eventId: string; nonce: number } | null;
+  /** 공유 일정·상세 일정 패널 상단 강조 띠 */
+  topAccent?: boolean;
 } = {}) {
+  const panelAccent = topAccent ? 'border-t-[3px] border-t-sky-500' : '';
+  // 강조 띠 높이(3px)만큼 제목 헤더를 줄임
+  const headerSize = topAccent ? 'py-[8.5px] min-h-[49px]' : 'py-2.5 min-h-[3.25rem]';
   const { year: nowY, month: nowM } = getKSTNowYearMonth();
   const today = getKSTDateString() || ymd(nowY, nowM, 1);
 
@@ -1540,8 +1546,8 @@ export default function DeptSharedCalendar({
     <>
     {/* 좌: 달력 / 우: Detail — 1:1 */}
     <div className="h-full min-h-0 grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
-      <div className="min-w-0 min-h-0 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
-      <div className="px-4 py-2.5 min-h-[3.25rem] border-b border-sky-200/70 bg-sky-100/70 flex flex-wrap items-center justify-between gap-3 shrink-0">
+      <div className={`min-w-0 min-h-0 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col ${panelAccent}`}>
+      <div className={`px-4 ${headerSize} border-b border-sky-200/70 bg-sky-100/70 flex flex-wrap items-center justify-between gap-3 shrink-0`}>
         <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
           {unitName ? (
             <span className="inline-block max-w-[12rem] truncate rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[13px] font-semibold text-indigo-700 leading-tight">
@@ -1833,8 +1839,8 @@ export default function DeptSharedCalendar({
       </div>
 
       {/* Detail — 시간 타임라인 */}
-      <div className="min-w-0 min-h-0 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
-        <div className="px-4 py-2.5 min-h-[3.25rem] border-b border-sky-200/70 bg-sky-100/70 flex flex-wrap items-center justify-between gap-2 shrink-0">
+      <div className={`min-w-0 min-h-0 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col ${panelAccent}`}>
+        <div className={`px-4 ${headerSize} border-b border-sky-200/70 bg-sky-100/70 flex flex-wrap items-center justify-between gap-2 shrink-0`}>
           <div className="min-w-0 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
             <p className="text-[10px] font-medium text-slate-500 uppercase tracking-widest leading-none">
               상세 일정

@@ -905,10 +905,10 @@ export default function ProductionRequestDetailModal({
                 </div>
               </div>
 
-              {/* 블록 2. 카테고리별 스펙 — 수정 시 맨 외곽 초록 (배송지와 동일) */}
+              {/* 블록 2. 카테고리별 스펙 — 수정 시 맨 외곽 초록 (배송지와 동일). 사무용품은 첨부 파일 칸만 초록 */}
               <div
                 className={`p-6 rounded-2xl shadow-sm space-y-4 ${
-                  detailEditing
+                  detailEditing && detailItem.category !== 'OFFICE_SUPPLIES'
                     ? 'bg-emerald-50/30 border-2 border-emerald-400'
                     : 'bg-white border border-slate-200'
                 }`}
@@ -1549,7 +1549,13 @@ export default function ProductionRequestDetailModal({
 
                       return (
                         <>
-                          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
+                          <div
+                            className={`flex flex-wrap items-center gap-2 rounded-xl px-4 py-3 ${
+                              detailEditing
+                                ? 'border-2 border-emerald-400 bg-emerald-50/30'
+                                : 'border border-slate-200 bg-slate-50'
+                            }`}
+                          >
                             <span
                               className="min-w-0 flex-1 text-xs font-medium text-slate-800 truncate"
                               title={displayName}
