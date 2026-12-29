@@ -84,6 +84,8 @@ export const KNOWN_APP_PATHS: { path: string; step1: string; step2: string; step
   { path: '/production/custom/clients', step1: '제작', step2: '맞춤 제작', step3: '고객사', step4: '주소 관리' },
   { path: '/production/custom/admin/dashboard', step1: '제작', step2: '맞춤 제작', step3: '전사 관리', step4: '검수 완료' },
   { path: '/production/custom/admin/archive', step1: '제작', step2: '맞춤 제작', step3: '전사 관리', step4: '대조완료 보관함' },
+  { path: '/production/refreshments/status', step1: '제작', step2: '다과신청', step3: '현황', step4: '현황' },
+  { path: '/production/refreshments/dept', step1: '제작', step2: '다과신청', step3: '부서신청기록', step4: '부서신청기록' },
 
   // 장비
   { path: '/equipment/main', step1: '장비', step2: '대장', step3: '—', step4: '장비 메인' },

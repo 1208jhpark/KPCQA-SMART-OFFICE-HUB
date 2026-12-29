@@ -1394,3 +1394,29 @@ model ParkingPermitRequest {
   @@index([createdAt])
   @@index([applicantEmail])
 }
+
+/// 다과신청 — 센터별 월간 진행 현황
+model RefreshmentOrder {
+  id            String    @id @default(cuid())
+  year          Int
+  month         Int
+  unitId        String
+  unitName      String    @default("")
+  /// QUEUED | READY | STARTED | CART_DONE | ORDERED
+  status        String    @default("STARTED")
+  startedById   String    @default("")
+  startedByName String    @default("")
+  startedAt     DateTime
+  cartById      String    @default("")
+  cartByName    String    @default("")
+  cartAt        DateTime?
+  orderedById   String    @default("")
+  orderedByName String    @default("")
+  orderedAt     DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@unique([year, month, unitId])
+  @@index([status])
+  @@index([unitId])
+}

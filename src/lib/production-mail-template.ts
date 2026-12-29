@@ -23,6 +23,9 @@ export const DEFAULT_PROD_MAIL_SHORTCUT_URL = DEFAULT_GROUPWARE_MAIL_SHORTCUT_UR
 export const DEFAULT_PROD_MAIL_SUBJECT =
   `한국생산성본부인증원 제작 요청 (${PROD_MAIL_PLACEHOLDERS.BATCH_NO})`;
 
+export const DEFAULT_PROD_MAIL_SUBJECT_OFFICE =
+  `한국생산성본부인증원 사무용품 주문 요청 (${PROD_MAIL_PLACEHOLDERS.BATCH_NO})`;
+
 export const DEFAULT_PROD_MAIL_BODY = `안녕하세요, ${PROD_MAIL_PLACEHOLDERS.VENDOR_NAME} ${PROD_MAIL_PLACEHOLDERS.VENDOR_MANAGER}님.
 한국생산성본부인증원 ${PROD_MAIL_PLACEHOLDERS.DEPT_NAME} ${PROD_MAIL_PLACEHOLDERS.SENDER_NAME} 입니다.
 
@@ -105,12 +108,21 @@ export function resolveProdMailShortcutUrl(raw?: string | null): string {
   return resolveGroupwareMailShortcutUrl(raw);
 }
 
-export function resolveProdMailSubjectTemplate(raw?: string | null): string {
+export function resolveProdMailSubjectTemplate(
+  raw?: string | null,
+  category?: string
+): string {
   const t = String(raw || '')
     .replace(/^\[제작물\s?발주\]\s*/u, '')
     .replace(/\r\n|\r|\n/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+  const isOffice = category === 'office' || category === 'OFFICE_SUPPLIES';
+  if (isOffice) {
+    // 제작 기본 제목은 사무용품 발주에서 주문 요청 제목으로 바꾼다
+    if (!t || t === DEFAULT_PROD_MAIL_SUBJECT) return DEFAULT_PROD_MAIL_SUBJECT_OFFICE;
+    return t;
+  }
   return t || DEFAULT_PROD_MAIL_SUBJECT;
 }
 

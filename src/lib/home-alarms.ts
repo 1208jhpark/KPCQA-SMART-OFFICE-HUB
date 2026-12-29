@@ -24,6 +24,10 @@ import {
   PRODUCTION_LINE_LABEL,
   productionLinePath,
 } from '@/lib/production-line';
+import {
+  REFRESHMENT_STATUS_PATH,
+  isRefreshmentPayUnitCode,
+} from '@/lib/refreshment-order';
 
 export type HomeAlarm = {
   id: string;
@@ -41,7 +45,13 @@ export type HomeAlarm = {
 export { ALARM_SNOOZE_DAYS, SNOOZABLE_ALARM_IDS } from '@/lib/alarm-snooze';
 
 type SessionUser = User & {
-  unit?: { id: string; unit_name: string; parent_id?: string | null; parent?: { unit_name?: string | null } | null } | null;
+  unit?: {
+    id: string;
+    unit_name: string;
+    unit_code?: string | null;
+    parent_id?: string | null;
+    parent?: { unit_name?: string | null } | null;
+  } | null;
 };
 
 function asArray(value: unknown): any[] {
@@ -116,6 +126,30 @@ function isSpecialAssigneeOnPath(
       seen.add(id);
     }
     if (isSpecialAssignee(cur, user)) return true;
+    const pid = cur.parent_id != null ? String(cur.parent_id) : '';
+    cur = pid ? byId.get(pid) || null : null;
+  }
+  return false;
+}
+
+/** admin/interface 1️⃣ Task Editor 만. Master · Task Access · 일반 Edit LV 제외 */
+function isTaskEditorOnPath(
+  menus: any[],
+  menuPath: string,
+  user: { email: string }
+) {
+  const email = String(user.email || '').trim().toLowerCase();
+  if (!email) return false;
+  const byId = new Map(menus.map((m) => [String(m.id), m]));
+  let cur = menuByPath(menus, menuPath);
+  const seen = new Set<string>();
+  while (cur) {
+    const id = String(cur.id || '');
+    if (id) {
+      if (seen.has(id)) break;
+      seen.add(id);
+    }
+    if (listedEmails(cur.task_masters).includes(email)) return true;
     const pid = cur.parent_id != null ? String(cur.parent_id) : '';
     cur = pid ? byId.get(pid) || null : null;
   }
@@ -214,7 +248,7 @@ export async function buildHomeAlarms(user: SessionUser): Promise<HomeAlarm[]> {
     prisma.interfaceConfig.findMany(),
     prisma.orgUnit.findMany({
       where: { is_deleted: false, is_active: true },
-      select: { id: true, unit_name: true, parent_id: true },
+      select: { id: true, unit_name: true, unit_code: true, parent_id: true },
     }),
     prisma.systemConfig.findUnique({ where: { id: 'global' } }),
   ]);
@@ -977,6 +1011,68 @@ export async function buildHomeAlarms(user: SessionUser): Promise<HomeAlarm[]> {
         href: '/survey/general/dashboard',
         at: buckets.openAt,
       });
+    })(),
+    (async () => {
+      // /production/refreshments/status Task Editor ∩ PMD/PMC — 결재 상신 완료 후 결제대기
+      if (!isTaskEditorOnPath(menus, REFRESHMENT_STATUS_PATH, user)) return;
+      const myUnitCode =
+        user.unit?.unit_code ||
+        units.find((u) => u.id === unitId)?.unit_code;
+      if (!isRefreshmentPayUnitCode(myUnitCode)) return;
+      try {
+        const rows = await prisma.$queryRaw<
+          Array<{
+            id: string;
+            unitId: string;
+            unitName: string;
+            cartAt: Date | null;
+            updatedAt: Date;
+          }>
+        >`
+          SELECT "id", "unitId", "unitName", "cartAt", "updatedAt"
+          FROM "RefreshmentOrder"
+          WHERE "status" = 'CART_DONE'
+        `;
+        const unitNameById = new Map(units.map((u) => [u.id, u.unit_name]));
+        for (const row of rows) {
+          const dept =
+            String(unitNameById.get(row.unitId) || row.unitName || '').trim() || '부서';
+          pushAlarm(alarms, {
+            id: `refreshment-cart-done:${row.id}`,
+            label: `[다과] ${dept} 결재 상신이 완료되었습니다.`,
+            count: 1,
+            href: REFRESHMENT_STATUS_PATH,
+            at: toAt(row.cartAt) || toAt(row.updatedAt),
+          });
+        }
+      } catch {
+        /* RefreshmentOrder 미적용 환경 */
+      }
+    })(),
+    (async () => {
+      // 진행보드 신청대기(READY) — 순서확정을 누른 본인에게만. Task Editor와 무관
+      const uid = String(user.id || '').trim();
+      if (!uid) return;
+      try {
+        const rows = await prisma.$queryRaw<
+          Array<{ id: string; updatedAt: Date; createdAt: Date }>
+        >`
+          SELECT "id", "updatedAt", "createdAt"
+          FROM "RefreshmentOrder"
+          WHERE "status" = 'READY' AND "startedById" = ${uid}
+        `;
+        for (const row of rows) {
+          pushAlarm(alarms, {
+            id: `refreshment-ready:${row.id}`,
+            label: '[다과] 다과신청 차례입니다. 다과신청을 진행하세요.',
+            count: 1,
+            href: REFRESHMENT_STATUS_PATH,
+            at: toAt(row.updatedAt) || toAt(row.createdAt),
+          });
+        }
+      } catch {
+        /* RefreshmentOrder 미적용 환경 */
+      }
     })(),
   ]);
 

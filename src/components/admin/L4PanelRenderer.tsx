@@ -54,6 +54,8 @@ const DeptSettledArchive = dynamic(() => import('../production/DeptSettledArchiv
 const MasterOrderDashboard = dynamic(() => import('../production/MasterOrderDashboard').then(m => m.default || m), { loading: ModuleLoader, ssr: false });
 const MasterSettledArchive = dynamic(() => import('../production/MasterSettledArchive').then(m => m.default || m), { loading: ModuleLoader, ssr: false });
 const ProductionClientAddressModule = dynamic(() => import('../production/ProductionClientAddressModule').then(m => m.default || m), { loading: ModuleLoader, ssr: false });
+const RefreshmentStatusModule = dynamic(() => import('../production/refreshments/RefreshmentStatusModule').then(m => m.default || m), { loading: ModuleLoader, ssr: false });
+const RefreshmentDeptModule = dynamic(() => import('../production/refreshments/RefreshmentDeptModule').then(m => m.default || m), { loading: ModuleLoader, ssr: false });
 
 // --- [마케팅] ---
 const MarketingDashboard = dynamic(() => import('../../components/marketing/DashboardModule').then(m => m.default || m), { loading: ModuleLoader, ssr: false });
@@ -147,6 +149,8 @@ export const ModuleRegistry: Record<string, React.ComponentType<any>> = {
 '/production/custom/admin/dashboard': MasterOrderDashboard,
 '/production/custom/admin/archive': MasterSettledArchive,
 '/production/custom/clients': ProductionClientAddressModule,
+'/production/refreshments/status': RefreshmentStatusModule,
+'/production/refreshments/dept': RefreshmentDeptModule,
 
   // [일정]
   '/schedule/dashboard': ScheduleDashboard,

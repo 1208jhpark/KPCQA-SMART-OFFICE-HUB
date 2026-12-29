@@ -1377,7 +1377,13 @@ export default function DeptInspectionPanel() {
   );
 
   const emailSubject = emailBatch
-    ? applyProdMailTemplate(mailSettings.subjectTemplate, emailTemplateVars)
+    ? applyProdMailTemplate(
+        resolveProdMailSubjectTemplate(
+          mailSettings.subjectTemplate,
+          emailBatchIsOffice ? 'OFFICE_SUPPLIES' : undefined
+        ),
+        emailTemplateVars
+      )
         .replace(/\r\n|\r|\n/g, ' ')
         .replace(/\s+/g, ' ')
         .trim()
@@ -3165,7 +3171,7 @@ export default function DeptInspectionPanel() {
                 {'{{CATEGORY}}'}(현판/제본/제작물),{' '}
                 {'{{SHIPPING_ADDRESS}}'}(실배송지)
                 <br />
-                사무문구류는 견적서 전용 기본 본문을 사용합니다.
+                사무문구류는 견적서 전용 기본 본문과 「사무용품 주문 요청」 제목을 사용합니다.
               </p>
             </div>
             <div>
