@@ -4,8 +4,9 @@ import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { checkMenuPermission } from '@/lib/permission-utils';
 import { resolveEntryHref } from '@/lib/resolve-entry-href';
+import { REFRESHMENT_DEPT_PATH, REFRESHMENT_STATUS_PATH } from '@/lib/refreshment-order';
 
-type HubKey = 'dept-master' | 'sign' | 'bind' | 'print' | 'admin';
+type HubKey = 'dept-master' | 'sign' | 'bind' | 'print' | 'refreshments' | 'admin';
 type Theme = 'indigo' | 'amber' | 'teal' | 'slate' | 'rose' | 'violet' | 'sky';
 
 type HubLink = {
@@ -38,6 +39,7 @@ const BIND_APPLY = '/production/custom/bind/apply';
 const BIND_HISTORY = '/production/custom/bind/history';
 const PRINT_APPLY = '/production/custom/print/apply';
 const PRINT_HISTORY = '/production/custom/print/history';
+const REFRESHMENT_HUB = '/production/refreshments';
 
 const ADMIN_DASHBOARD = '/production/custom/admin/dashboard';
 
@@ -88,7 +90,7 @@ const MAIN_HUBS: HubDef[] = [
     'amber',
     '사무용품',
     '📎',
-    '사무용품 발주 대장·수령검수·명세서 정산을 관리합니다.',
+    '사무용품 발주·검수·정산을 관리합니다.',
     DEPT_MASTER_APPLY,
     DEPT_MASTER_HISTORY
   ),
@@ -99,7 +101,7 @@ const MAIN_HUBS: HubDef[] = [
     'rose',
     '현판/명판/상패',
     '📛',
-    '현판·명판·상패 발주 대장·수령검수·명세서 정산을 관리합니다.',
+    '현판 발주·검수·정산을 관리합니다.',
     SIGN_APPLY,
     SIGN_HISTORY
   ),
@@ -110,7 +112,7 @@ const MAIN_HUBS: HubDef[] = [
     'violet',
     '제본',
     '📚',
-    '제본 발주 대장·수령검수·명세서 정산을 관리합니다.',
+    '제본 발주·검수·정산을 관리합니다.',
     BIND_APPLY,
     BIND_HISTORY
   ),
@@ -121,13 +123,38 @@ const MAIN_HUBS: HubDef[] = [
     'sky',
     '기타 제작물',
     '📜',
-    '기타 제작물 발주 대장·수령검수·명세서 정산을 관리합니다.',
+    '기타제작 발주·검수·정산을 관리합니다.',
     PRINT_APPLY,
     PRINT_HISTORY
   ),
+  {
+    key: 'refreshments',
+    path: REFRESHMENT_HUB,
+    titleEn: 'Refreshments',
+    theme: 'teal',
+    fallbackTitle: '다과신청',
+    fallbackIcon: '🍪',
+    fallbackDesc: '다과신청 순번·현황을 관리합니다.',
+    buttonLabel: '다과신청 →',
+    defaultEntry: REFRESHMENT_STATUS_PATH,
+    links: [
+      {
+        href: REFRESHMENT_STATUS_PATH,
+        accessPath: REFRESHMENT_STATUS_PATH,
+        label: '다과신청 →',
+        primary: true,
+      },
+      {
+        href: REFRESHMENT_DEPT_PATH,
+        accessPath: REFRESHMENT_DEPT_PATH,
+        label: '부서신청기록 →',
+        primary: false,
+      },
+    ],
+  },
 ];
 
-/** Access 있는 사용자만 — 하단 길쭉한 마스터 카드 */
+/** Access 있는 사용자만 — 하단 우측 명세대조 바로가기 */
 const ADMIN_HUB: HubDef = {
   key: 'admin',
   path: '/production/custom/admin',
@@ -293,13 +320,13 @@ export default function ProductionDashboardHub() {
             제작 대시보드
           </h1>
           <p className="mt-3 text-sm font-medium text-slate-400 max-w-2xl leading-relaxed">
-            사무용품 · 현판 · 제본 · 기타제작 라인으로 바로 이동합니다.
+            사무용품 · 현판 · 제본 · 기타제작 · 다과신청으로 바로 이동합니다.
           </p>
         </div>
       </div>
 
       <div className="max-w-[1600px] mx-auto px-4 md:px-6 -mt-16 relative z-10">
-        <div className="mx-auto w-full max-w-[92rem] space-y-5">
+        <div className="mx-auto w-full space-y-5">
           {loading ? (
             <div className="bg-white rounded-[1.75rem] border border-slate-200 p-16 text-center text-slate-400 text-sm font-medium shadow-sm">
               메뉴를 불러오는 중…
@@ -311,12 +338,9 @@ export default function ProductionDashboardHub() {
           ) : (
             <>
               {mainCards.length > 0 ? (
-                <div className="flex flex-wrap justify-center gap-5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3 xl:gap-4">
                   {mainCards.map((card) => (
-                    <div
-                      key={card.key}
-                      className="w-full max-w-sm md:w-[calc(50%-0.625rem)] xl:w-[calc(33.333%-0.875rem)] xl:max-w-[22rem]"
-                    >
+                    <div key={card.key} className="min-w-0">
                       <ProductionHubCard
                         title={card.title}
                         titleEn={card.titleEn}
@@ -333,15 +357,13 @@ export default function ProductionDashboardHub() {
               ) : null}
 
               {adminCard ? (
-                <ProductionAdminWideCard
-                  title={adminCard.title}
-                  titleEn={adminCard.titleEn}
-                  desc={adminCard.desc}
-                  icon={adminCard.icon}
-                  href={adminCard.href}
-                  buttonLabel={adminCard.buttonLabel}
-                  links={adminCard.links}
-                />
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3 xl:gap-4">
+                  <div className="min-w-0 sm:col-span-2 lg:col-span-2 lg:col-start-2 xl:col-span-2 xl:col-start-4">
+                    <ProductionAdminCard
+                      href={adminCard.links[0]?.href || ADMIN_DASHBOARD}
+                    />
+                  </div>
+                </div>
               ) : null}
             </>
           )}
@@ -420,15 +442,15 @@ function ProductionHubCard({
       : [{ href, label: buttonLabel, primary: true }];
 
   return (
-    <div className="bg-white rounded-[1.75rem] p-5 md:p-6 shadow-[0_8px_30px_rgb(0,0,0,0.03)] border border-slate-200/80 transition-all duration-300 hover:shadow-[0_16px_36px_rgb(0,0,0,0.07)] flex flex-col h-full min-h-[280px]">
-      <div className="flex items-start gap-3 mb-3">
+    <div className="bg-white rounded-[1.5rem] p-4 shadow-[0_8px_30px_rgb(0,0,0,0.03)] border border-slate-200/80 transition-all duration-300 hover:shadow-[0_16px_36px_rgb(0,0,0,0.07)] flex flex-col h-full min-h-[260px]">
+      <div className="flex items-start gap-2.5 mb-3">
         <div
-          className={`w-12 h-12 shrink-0 rounded-2xl flex items-center justify-center text-2xl shadow-sm ${c.iconBg}`}
+          className={`w-10 h-10 shrink-0 rounded-2xl flex items-center justify-center text-xl shadow-sm ${c.iconBg}`}
         >
           {icon}
         </div>
         <div className="min-w-0 flex-1">
-          <h2 className="text-lg font-medium text-slate-900 tracking-tight leading-tight">
+          <h2 className="text-[15px] font-medium text-slate-900 tracking-tight leading-tight">
             {title}
           </h2>
           <span
@@ -439,7 +461,7 @@ function ProductionHubCard({
         </div>
       </div>
 
-      <div className="h-[2.75rem] mb-4">
+      <div className="h-[2.75rem] mb-3">
         <p className="text-[12px] text-slate-500 font-medium leading-[1.375rem] line-clamp-2">
           {desc}
         </p>
@@ -452,7 +474,7 @@ function ProductionHubCard({
             <Link
               key={action.href}
               href={action.href}
-              className={`w-full flex items-center justify-center gap-1.5 py-2.5 rounded-xl font-medium text-[13px] shadow-sm uppercase tracking-wider transition-all active:scale-[0.98] ${
+              className={`w-full flex items-center justify-center gap-1.5 py-2 rounded-xl font-medium text-[12px] shadow-sm tracking-wide transition-all active:scale-[0.98] ${
                 isPrimary
                   ? c.btn
                   : 'text-slate-200 bg-slate-800 hover:bg-slate-900 border border-slate-700/60'
@@ -467,62 +489,27 @@ function ProductionHubCard({
   );
 }
 
-/** Access 전용 — 하단 풀와이드 마스터 카드 */
-function ProductionAdminWideCard({
-  title,
-  titleEn,
-  desc,
-  icon,
-  href,
-  buttonLabel,
-  links,
-}: Omit<CardProps, 'theme'>) {
-  const actions =
-    links && links.length > 0
-      ? links
-      : [{ href, label: buttonLabel, primary: true }];
-
+/** Access 전용 — 상단 우측, 카드 2칸 너비의 얇은 가로 뱃지 */
+function ProductionAdminCard({ href }: { href: string }) {
   return (
-    <div className="w-full rounded-[1.75rem] p-5 md:px-8 md:py-6 bg-gradient-to-r from-slate-900 via-indigo-950 to-indigo-900 shadow-[0_12px_36px_rgb(15,23,42,0.22)] border border-indigo-800/50 transition-all duration-300 hover:shadow-[0_16px_40px_rgb(49,46,129,0.28)]">
-      <div className="flex flex-col md:flex-row md:items-center gap-5 md:gap-8">
-        <div className="flex items-start gap-3 min-w-0 flex-1">
-          <div className="w-12 h-12 shrink-0 rounded-2xl flex items-center justify-center text-2xl shadow-sm bg-white/10 text-white">
-            {icon}
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-lg md:text-xl font-medium text-white tracking-tight leading-tight">
-                {title}
-              </h2>
-              <span className="inline-block px-2 py-0.5 rounded text-[9px] font-medium tracking-widest uppercase leading-none bg-indigo-400/20 text-indigo-100">
-                {titleEn}
-              </span>
-            </div>
-            <p className="mt-1.5 text-[12px] text-slate-300 font-medium leading-relaxed line-clamp-2">
-              {desc}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-col sm:flex-row gap-2 shrink-0 md:min-w-[280px]">
-          {actions.map((action) => {
-            const isPrimary = action.primary !== false || actions.length === 1;
-            return (
-              <Link
-                key={action.href}
-                href={action.href}
-                className={`flex-1 flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl font-medium text-[13px] shadow-sm uppercase tracking-wider transition-all active:scale-[0.98] whitespace-nowrap ${
-                  isPrimary
-                    ? 'bg-white text-slate-900 hover:bg-indigo-50'
-                    : 'bg-white/10 text-slate-100 hover:bg-white/15 border border-white/20'
-                }`}
-              >
-                {action.label}
-              </Link>
-            );
-          })}
-        </div>
+    <div className="rounded-[1.25rem] px-4 py-3 bg-gradient-to-r from-slate-900 via-indigo-950 to-indigo-900 shadow-[0_12px_36px_rgb(15,23,42,0.22)] border border-indigo-800/50 flex items-center gap-3">
+      <div className="w-9 h-9 shrink-0 rounded-xl flex items-center justify-center text-lg shadow-sm bg-white/10 text-white">
+        🛠️
       </div>
+      <div className="min-w-0 flex-1">
+        <h2 className="text-[14px] font-medium text-white tracking-tight leading-tight truncate">
+          [경영기획센터]
+        </h2>
+        <span className="inline-block mt-1 px-2 py-0.5 rounded text-[9px] font-medium tracking-widest uppercase leading-none bg-indigo-400/20 text-indigo-100">
+          Master Admin
+        </span>
+      </div>
+      <Link
+        href={href}
+        className="shrink-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl font-medium text-[12px] shadow-sm tracking-wide transition-all active:scale-[0.98] bg-white text-slate-900 hover:bg-indigo-50 whitespace-nowrap"
+      >
+        명세대조 보드 →
+      </Link>
     </div>
   );
 }
