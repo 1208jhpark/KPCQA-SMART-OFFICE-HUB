@@ -3,6 +3,13 @@
 import { useState, useEffect } from 'react';
 import * as XLSX from 'xlsx';
 import LoadingState from '@/components/common/LoadingState';
+import {
+  ALARM_MAIL_KINDS,
+  ALARM_MAIL_PLACEHOLDERS,
+  normalizeAlarmMailEnabled,
+  normalizeAlarmMailTemplates,
+  type AlarmMailTemplate,
+} from '@/lib/alarm-mail-catalog';
 
 export default function AdminSettingsPage() {
   const [config, setConfig] = useState<any>(null);
@@ -34,6 +41,18 @@ export default function AdminSettingsPage() {
   const [pvError, setPvError] = useState<string | null>(null);
   /** 기본 접힘 — 클릭 시 펼침 */
   const [pvOpen, setPvOpen] = useState(false);
+  const [alarmMailOpen, setAlarmMailOpen] = useState(false);
+  const [alarmMailEnabled, setAlarmMailEnabled] = useState<Record<string, boolean>>(
+    () => normalizeAlarmMailEnabled({})
+  );
+  const [alarmMailTemplates, setAlarmMailTemplates] = useState<Record<string, AlarmMailTemplate>>(
+    () => normalizeAlarmMailTemplates({})
+  );
+  const [alarmMailTemplateOpen, setAlarmMailTemplateOpen] = useState<string | null>(null);
+  const [alarmMailSaving, setAlarmMailSaving] = useState(false);
+  const [alarmMailRecipients, setAlarmMailRecipients] = useState<
+    Record<string, { names?: string[]; label?: string }>
+  >({});
 
   /** 선택 연·월의 말일 (월=전체면 일 필터 비활성) */
   const pvDaysInMonth =
@@ -44,10 +63,11 @@ export default function AdminSettingsPage() {
       setLoadError(null);
       setLoading(true);
       const ts = Date.now();
-      const [cRes, uRes, mRes] = await Promise.all([
+      const [cRes, uRes, mRes, rRes] = await Promise.all([
         fetch(`/api/admin/config?t=${ts}`, { cache: 'no-store' }),
         fetch(`/api/admin/units?active=true&t=${ts}`, { cache: 'no-store' }),
         fetch(`/api/admin/master-data?admin=1&t=${ts}`, { cache: 'no-store' }),
+        fetch(`/api/admin/alarm-mail-recipients?t=${ts}`, { cache: 'no-store' }),
       ]);
 
       const failures: string[] = [];
@@ -79,6 +99,15 @@ export default function AdminSettingsPage() {
         failures.push(err.message || err.error || `마스터 그룹 로드 실패 (${mRes.status})`);
       }
 
+      if (rRes.ok) {
+        const data = await rRes.json().catch(() => ({}));
+        setAlarmMailRecipients(
+          data?.recipients && typeof data.recipients === 'object' ? data.recipients : {}
+        );
+      } else {
+        setAlarmMailRecipients({});
+      }
+
       // 레거시 unit_name → OrgUnit.id 로 표시·DB 이관
       if (nextConfig && nextUnits.length > 0) {
         const ref = String(nextConfig.global_mgmt_dept || '').trim();
@@ -99,6 +128,8 @@ export default function AdminSettingsPage() {
       }
 
       setConfig(nextConfig);
+      setAlarmMailEnabled(normalizeAlarmMailEnabled(nextConfig?.alarm_mail_enabled));
+      setAlarmMailTemplates(normalizeAlarmMailTemplates(nextConfig?.alarm_mail_templates));
       setUnits(nextUnits);
 
       if (failures.length > 0) {
@@ -109,6 +140,7 @@ export default function AdminSettingsPage() {
       setConfig(null);
       setUnits([]);
       setMasterGroups([]);
+      setAlarmMailRecipients({});
       setLoadError('데이터 로드 중 오류가 발생했습니다.');
     } finally {
       setLoading(false);
@@ -206,6 +238,32 @@ export default function AdminSettingsPage() {
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, '페이지접속집계');
     XLSX.writeFile(wb, `페이지접속집계_${pvYear}년_${monthLabel}${dayLabel}.xlsx`);
+  };
+
+  const handleSaveAlarmMail = async () => {
+    setAlarmMailSaving(true);
+    try {
+      const res = await fetch('/api/admin/config', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          alarm_mail_enabled: alarmMailEnabled,
+          alarm_mail_templates: alarmMailTemplates,
+        }),
+      });
+      const result = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setAlarmMailEnabled(normalizeAlarmMailEnabled(result.alarm_mail_enabled));
+        setAlarmMailTemplates(normalizeAlarmMailTemplates(result.alarm_mail_templates));
+        alert('✅ [알람 메일 자동발송] 설정이 저장되었습니다. 실제 메일 발송은 이후 연결됩니다.');
+      } else {
+        alert(`❌ 저장 실패: ${result.message || result.error || 'DB 연동 중 오류가 발생했습니다.'}`);
+      }
+    } catch {
+      alert('네트워크 오류가 발생했습니다.');
+    } finally {
+      setAlarmMailSaving(false);
+    }
   };
 
   const handleSaveGroup = async (fields: string[], groupLabel: string) => {
@@ -521,6 +579,179 @@ export default function AdminSettingsPage() {
             </div>
           );
         })}
+      </div>
+
+      <div className="bg-white border border-amber-200 rounded-[2.5rem] shadow-sm overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setAlarmMailOpen((v) => !v)}
+          className={`w-full px-8 py-5 bg-amber-50/70 flex flex-wrap justify-between items-center gap-3 text-left transition-colors hover:bg-amber-50 ${
+            alarmMailOpen ? 'border-b border-amber-100' : ''
+          }`}
+          aria-expanded={alarmMailOpen}
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="text-2xl shrink-0">✉️</span>
+            <div className="min-w-0">
+              <h3 className="text-sm font-medium text-slate-800 flex items-center gap-2">
+                알람 메일 자동발송 (LV_1)
+                <span className="text-[10px] font-medium text-amber-700 bg-white border border-amber-200 px-2 py-0.5 rounded-full">
+                  {alarmMailOpen ? '접기' : '닫힘 · 클릭하여 펼치기'}
+                </span>
+              </h3>
+              <p className="text-[10px] text-slate-500 font-medium mt-0.5 leading-relaxed">
+                {alarmMailOpen
+                  ? '켠 알람은 최초 발생 1회만 메일로 보낼 예정입니다. 제목·본문은 알람마다 따로 저장됩니다. 실제 발송은 메일서버 연결 후 적용됩니다.'
+                  : '평소에는 접혀 있습니다. 필요할 때 펼쳐 메일 자동발송 알람과 문구를 고르세요.'}
+              </p>
+            </div>
+          </div>
+          <span
+            className={`text-amber-700 font-medium text-lg shrink-0 transition-transform ${
+              alarmMailOpen ? 'rotate-180' : ''
+            }`}
+            aria-hidden
+          >
+            ▾
+          </span>
+        </button>
+
+        {alarmMailOpen ? (
+          <div className="px-8 py-5 space-y-5">
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => void handleSaveAlarmMail()}
+                disabled={alarmMailSaving}
+                className="px-4 py-2 rounded-xl bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700 disabled:opacity-50"
+              >
+                {alarmMailSaving ? '저장 중…' : '알람 메일 설정 저장'}
+              </button>
+            </div>
+            {(['admin', 'user'] as const).map((audience) => (
+              <div key={audience} className="rounded-2xl border border-slate-200 overflow-hidden">
+                <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200">
+                  <h4 className="text-xs font-semibold text-slate-700">
+                    {audience === 'admin' ? '관리자확인용' : '사용자확인용'}
+                  </h4>
+                </div>
+                <ul className="divide-y divide-slate-100">
+                  {ALARM_MAIL_KINDS.filter((kind) => kind.audience === audience).map((kind) => {
+                    const on = alarmMailEnabled[kind.id] === true;
+                    const templateOpen = alarmMailTemplateOpen === kind.id;
+                    const template = alarmMailTemplates[kind.id] || {
+                      subject: '',
+                      body: '',
+                    };
+                    return (
+                      <li key={kind.id} className="px-4 py-2.5">
+                        <div className="flex items-center justify-between gap-3">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setAlarmMailTemplateOpen((prev) => (prev === kind.id ? null : kind.id))
+                            }
+                            className="min-w-0 flex-1 text-left"
+                          >
+                            <p className="text-xs font-medium text-slate-700">{kind.label}</p>
+                            <p
+                              className="text-[10px] text-slate-400 font-medium mt-0.5 truncate"
+                              title={alarmMailRecipients[kind.id]?.label || '확인 중'}
+                            >
+                              {alarmMailRecipients[kind.id]?.label || '확인 중'}
+                            </p>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setAlarmMailTemplateOpen((prev) => (prev === kind.id ? null : kind.id))
+                            }
+                            className="shrink-0 rounded-lg border border-slate-200 px-2 py-1 text-[10px] font-medium text-slate-500 hover:bg-slate-50"
+                          >
+                            {templateOpen ? '문구 닫기' : '문구'}
+                          </button>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={on}
+                            aria-label={`${kind.label} 메일 자동발송`}
+                            onClick={() =>
+                              setAlarmMailEnabled((prev) => ({ ...prev, [kind.id]: !on }))
+                            }
+                            className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
+                              on ? 'bg-amber-500' : 'bg-slate-300'
+                            }`}
+                          >
+                            <span
+                              className={`absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${
+                                on ? 'translate-x-5' : 'translate-x-0'
+                              }`}
+                            />
+                          </button>
+                        </div>
+                        {templateOpen ? (
+                          <div className="mt-2 space-y-2 rounded-xl border border-amber-100 bg-amber-50/40 p-3">
+                            <label className="block">
+                              <span className="text-[10px] font-medium text-slate-500">메일 제목</span>
+                              <input
+                                type="text"
+                                value={template.subject}
+                                onChange={(e) =>
+                                  setAlarmMailTemplates((prev) => ({
+                                    ...prev,
+                                    [kind.id]: { ...template, subject: e.target.value },
+                                  }))
+                                }
+                                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 outline-none focus:ring-2 ring-amber-200"
+                              />
+                            </label>
+                            <label className="block">
+                              <span className="text-[10px] font-medium text-slate-500">메일 내용</span>
+                              <textarea
+                                value={template.body}
+                                onChange={(e) =>
+                                  setAlarmMailTemplates((prev) => ({
+                                    ...prev,
+                                    [kind.id]: { ...template, body: e.target.value },
+                                  }))
+                                }
+                                rows={5}
+                                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 outline-none focus:ring-2 ring-amber-200"
+                              />
+                            </label>
+                            <div className="flex items-center justify-between gap-3">
+                              <p className="text-[10px] text-slate-400 leading-relaxed">
+                                바로가기는 홈 알람과 같은 화면 주소입니다. 바꿔 넣을 값: {ALARM_MAIL_PLACEHOLDERS.ALARM} 알람명 · {ALARM_MAIL_PLACEHOLDERS.NAME} 이름 · {ALARM_MAIL_PLACEHOLDERS.DEPT} 부서
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => void handleSaveAlarmMail()}
+                                disabled={alarmMailSaving}
+                                className="shrink-0 px-3 py-1.5 rounded-lg bg-amber-600 text-white text-[11px] font-semibold hover:bg-amber-700 disabled:opacity-50"
+                              >
+                                {alarmMailSaving ? '저장 중…' : '저장'}
+                              </button>
+                            </div>
+                          </div>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            ))}
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => void handleSaveAlarmMail()}
+                disabled={alarmMailSaving}
+                className="px-4 py-2 rounded-xl bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700 disabled:opacity-50"
+              >
+                {alarmMailSaving ? '저장 중…' : '알람 메일 설정 저장'}
+              </button>
+            </div>
+          </div>
+        ) : null}
       </div>
 
       <div className="bg-white border border-indigo-200 rounded-[2.5rem] shadow-sm overflow-hidden">

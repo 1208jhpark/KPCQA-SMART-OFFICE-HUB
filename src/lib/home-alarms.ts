@@ -16,6 +16,12 @@ import { isActiveEquipmentRow } from '@/utils/equipmentActive';
 import { resolveCalibSchedule } from '@/utils/equipmentCalib';
 import { isGlobalMgmtOrgMember } from '@/utils/orgUnits';
 import { SNOOZABLE_ALARM_IDS } from '@/lib/alarm-snooze';
+import {
+  asMenuArray,
+  isSpecialAssignee,
+  isSpecialAssigneeOnPath,
+  isTaskEditorOnPath,
+} from '@/lib/menu-special-assignee';
 import { SUPPLY_REQUEST_PENDING_STATUSES } from '@/utils/supplyRequestStatus';
 import { hashSurveyParticipantEmail } from '@/lib/survey-anonymous-hash';
 import {
@@ -55,16 +61,7 @@ type SessionUser = User & {
 };
 
 function asArray(value: unknown): any[] {
-  if (Array.isArray(value)) return value;
-  if (typeof value === 'string') {
-    try {
-      const parsed = JSON.parse(value);
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
-  }
-  return [];
+  return asMenuArray(value);
 }
 
 function isLv1(roles: unknown) {
@@ -72,88 +69,6 @@ function isLv1(roles: unknown) {
     const m = String(r || '').match(/(\d+)/);
     return m ? `LV_${m[0]}` === 'LV_1' : String(r) === 'LV_1';
   });
-}
-
-/** 명단 row: { email } 또는 예전 문자열 email */
-function listedEmails(rows: unknown): string[] {
-  return asArray(rows)
-    .map((row) => {
-      if (typeof row === 'string') return row.trim().toLowerCase();
-      return String(row?.email || '').trim().toLowerCase();
-    })
-    .filter(Boolean);
-}
-
-/** Master 책임자 · Task Access · Task Editor 만. 일반 Edit 레벨(LV_*)은 제외 */
-function isSpecialAssignee(menu: any, user: { id: string; email: string }) {
-  if (!menu) return false;
-  if (
-    menu.master_editor_id &&
-    String(menu.master_editor_id).trim() === String(user.id || '').trim()
-  ) {
-    return true;
-  }
-  const email = String(user.email || '').trim().toLowerCase();
-  if (!email) return false;
-  const listed = [
-    ...listedEmails(menu.task_accesses),
-    ...listedEmails(menu.task_masters),
-  ];
-  return listed.includes(email);
-}
-
-function menuByPath(menus: any[], menuPath: string) {
-  const key = menuPath.replace(/\/$/, '').toLowerCase();
-  return menus.find((m) => String(m.path || '').replace(/\/$/, '').toLowerCase() === key) || null;
-}
-
-/**
- * 해당 경로 메뉴 + 상위(parent) 체인에서 Master / Task Access / Task Editor 여부.
- * admin/interface 에서 L3에만 지정해도 L4 알람이 뜨도록 함.
- */
-function isSpecialAssigneeOnPath(
-  menus: any[],
-  menuPath: string,
-  user: { id: string; email: string }
-) {
-  const byId = new Map(menus.map((m) => [String(m.id), m]));
-  let cur = menuByPath(menus, menuPath);
-  const seen = new Set<string>();
-  while (cur) {
-    const id = String(cur.id || '');
-    if (id) {
-      if (seen.has(id)) break;
-      seen.add(id);
-    }
-    if (isSpecialAssignee(cur, user)) return true;
-    const pid = cur.parent_id != null ? String(cur.parent_id) : '';
-    cur = pid ? byId.get(pid) || null : null;
-  }
-  return false;
-}
-
-/** admin/interface 1️⃣ Task Editor 만. Master · Task Access · 일반 Edit LV 제외 */
-function isTaskEditorOnPath(
-  menus: any[],
-  menuPath: string,
-  user: { email: string }
-) {
-  const email = String(user.email || '').trim().toLowerCase();
-  if (!email) return false;
-  const byId = new Map(menus.map((m) => [String(m.id), m]));
-  let cur = menuByPath(menus, menuPath);
-  const seen = new Set<string>();
-  while (cur) {
-    const id = String(cur.id || '');
-    if (id) {
-      if (seen.has(id)) break;
-      seen.add(id);
-    }
-    if (listedEmails(cur.task_masters).includes(email)) return true;
-    const pid = cur.parent_id != null ? String(cur.parent_id) : '';
-    cur = pid ? byId.get(pid) || null : null;
-  }
-  return false;
 }
 
 function toAt(raw: unknown): number {

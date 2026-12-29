@@ -1,6 +1,10 @@
 import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { authorizeAdminApi, authErrorToResponse, requireSessionUser } from '@/lib/server-auth-guard';
+import {
+  normalizeAlarmMailEnabled,
+  normalizeAlarmMailTemplates,
+} from '@/lib/alarm-mail-catalog';
 
 const DEFAULT_TAGLINE = 'Workplace Innovative System for Efficiency';
 
@@ -20,6 +24,42 @@ async function writeTagline(value: string) {
   await prisma.$executeRawUnsafe(
     `UPDATE "SystemConfig" SET "tagline" = $1, "updatedAt" = NOW() WHERE id = 'global'`,
     value
+  );
+}
+
+async function readAlarmMailEnabled(): Promise<Record<string, boolean>> {
+  try {
+    const rows = await prisma.$queryRaw<Array<{ alarm_mail_enabled: unknown }>>`
+      SELECT "alarm_mail_enabled" FROM "SystemConfig" WHERE id = 'global'
+    `;
+    return normalizeAlarmMailEnabled(rows[0]?.alarm_mail_enabled);
+  } catch {
+    return normalizeAlarmMailEnabled({});
+  }
+}
+
+async function writeAlarmMailEnabled(value: Record<string, boolean>) {
+  await prisma.$executeRawUnsafe(
+    `UPDATE "SystemConfig" SET "alarm_mail_enabled" = $1::jsonb, "updatedAt" = NOW() WHERE id = 'global'`,
+    JSON.stringify(value)
+  );
+}
+
+async function readAlarmMailTemplates() {
+  try {
+    const rows = await prisma.$queryRaw<Array<{ alarm_mail_templates: unknown }>>`
+      SELECT "alarm_mail_templates" FROM "SystemConfig" WHERE id = 'global'
+    `;
+    return normalizeAlarmMailTemplates(rows[0]?.alarm_mail_templates);
+  } catch {
+    return normalizeAlarmMailTemplates({});
+  }
+}
+
+async function writeAlarmMailTemplates(value: ReturnType<typeof normalizeAlarmMailTemplates>) {
+  await prisma.$executeRawUnsafe(
+    `UPDATE "SystemConfig" SET "alarm_mail_templates" = $1::jsonb, "updatedAt" = NOW() WHERE id = 'global'`,
+    JSON.stringify(value)
   );
 }
 
@@ -56,8 +96,11 @@ export async function GET() {
         ? String((config as any).tagline).trim()
         : await readTagline();
 
+    const alarm_mail_enabled = await readAlarmMailEnabled();
+    const alarm_mail_templates = await readAlarmMailTemplates();
+
     return NextResponse.json(
-      { ...config, tagline },
+      { ...config, tagline, alarm_mail_enabled, alarm_mail_templates },
       { headers: { 'Cache-Control': 'no-store' } }
     );
   } catch (error) {
@@ -122,6 +165,8 @@ export async function PATCH(req: Request) {
       'outsourcing_item_group',
       'outsourcing_detail1_group',
       'outsourcing_detail2_group',
+      'alarm_mail_enabled',
+      'alarm_mail_templates',
     ];
 
     const updateData: any = {};
@@ -145,6 +190,18 @@ export async function PATCH(req: Request) {
       updateData.tagline !== undefined ? String(updateData.tagline ?? '') : null;
     delete updateData.tagline;
 
+    const nextAlarmMail =
+      updateData.alarm_mail_enabled !== undefined
+        ? normalizeAlarmMailEnabled(updateData.alarm_mail_enabled)
+        : null;
+    delete updateData.alarm_mail_enabled;
+
+    const nextAlarmMailTemplates =
+      updateData.alarm_mail_templates !== undefined
+        ? normalizeAlarmMailTemplates(updateData.alarm_mail_templates)
+        : null;
+    delete updateData.alarm_mail_templates;
+
     if (Object.keys(updateData).length > 0) {
       await prisma.systemConfig.update({
         where: { id: 'global' },
@@ -154,11 +211,20 @@ export async function PATCH(req: Request) {
     if (nextTagline !== null) {
       await writeTagline(nextTagline);
     }
+    if (nextAlarmMail !== null) {
+      await writeAlarmMailEnabled(nextAlarmMail);
+    }
+    if (nextAlarmMailTemplates !== null) {
+      await writeAlarmMailTemplates(nextAlarmMailTemplates);
+    }
 
     const updated = await prisma.systemConfig.findUnique({ where: { id: 'global' } });
     const tagline = nextTagline !== null ? nextTagline : await readTagline();
+    const alarm_mail_enabled = nextAlarmMail !== null ? nextAlarmMail : await readAlarmMailEnabled();
+    const alarm_mail_templates =
+      nextAlarmMailTemplates !== null ? nextAlarmMailTemplates : await readAlarmMailTemplates();
 
-    return NextResponse.json({ ...updated, tagline });
+    return NextResponse.json({ ...updated, tagline, alarm_mail_enabled, alarm_mail_templates });
   } catch (error: any) {
     if (error?.code === 'INVALID_GLOBAL_MGMT_DEPT') {
       return NextResponse.json({ message: error.message }, { status: 400 });

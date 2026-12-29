@@ -42,6 +42,10 @@ model SystemConfig {
   outsourcing_item_group    String @default("") // 외주 품목 리스트 그룹
   outsourcing_detail1_group String @default("") // 외주 품목 상세1 그룹
   outsourcing_detail2_group String @default("") // 외주 품목 상세2 그룹
+  /// /admin/settings 알람 메일 자동발송 선택 { [alarmKindId]: true }
+  alarm_mail_enabled      Json     @default("{}")
+  /// /admin/settings 알람 메일 제목·본문 { [alarmKindId]: { subject, body } }
+  alarm_mail_templates    Json     @default("{}")
   updatedAt               DateTime @updatedAt
 }
      
