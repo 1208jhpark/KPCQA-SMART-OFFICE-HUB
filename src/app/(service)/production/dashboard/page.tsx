@@ -83,6 +83,31 @@ function lineHub(
 
 /** 일상 업무 카드 (상단) — 라인별 부서 허브 */
 const MAIN_HUBS: HubDef[] = [
+  {
+    key: 'refreshments',
+    path: REFRESHMENT_HUB,
+    titleEn: 'Refreshments',
+    theme: 'teal',
+    fallbackTitle: '다과신청',
+    fallbackIcon: '🍪',
+    fallbackDesc: '다과신청 순번·현황을 관리합니다.',
+    buttonLabel: '다과신청 →',
+    defaultEntry: REFRESHMENT_STATUS_PATH,
+    links: [
+      {
+        href: REFRESHMENT_STATUS_PATH,
+        accessPath: REFRESHMENT_STATUS_PATH,
+        label: '다과신청 →',
+        primary: true,
+      },
+      {
+        href: REFRESHMENT_DEPT_PATH,
+        accessPath: REFRESHMENT_DEPT_PATH,
+        label: '부서신청기록 →',
+        primary: false,
+      },
+    ],
+  },
   lineHub(
     'dept-master',
     '/production/custom/dept-master',
@@ -127,31 +152,6 @@ const MAIN_HUBS: HubDef[] = [
     PRINT_APPLY,
     PRINT_HISTORY
   ),
-  {
-    key: 'refreshments',
-    path: REFRESHMENT_HUB,
-    titleEn: 'Refreshments',
-    theme: 'teal',
-    fallbackTitle: '다과신청',
-    fallbackIcon: '🍪',
-    fallbackDesc: '다과신청 순번·현황을 관리합니다.',
-    buttonLabel: '다과신청 →',
-    defaultEntry: REFRESHMENT_STATUS_PATH,
-    links: [
-      {
-        href: REFRESHMENT_STATUS_PATH,
-        accessPath: REFRESHMENT_STATUS_PATH,
-        label: '다과신청 →',
-        primary: true,
-      },
-      {
-        href: REFRESHMENT_DEPT_PATH,
-        accessPath: REFRESHMENT_DEPT_PATH,
-        label: '부서신청기록 →',
-        primary: false,
-      },
-    ],
-  },
 ];
 
 /** Access 있는 사용자만 — 하단 우측 명세대조 바로가기 */
@@ -320,7 +320,7 @@ export default function ProductionDashboardHub() {
             제작 대시보드
           </h1>
           <p className="mt-3 text-sm font-medium text-slate-400 max-w-2xl leading-relaxed">
-            사무용품 · 현판 · 제본 · 기타제작 · 다과신청으로 바로 이동합니다.
+            다과신청 · 사무용품 · 현판 · 제본 · 기타제작으로 바로 이동합니다.
           </p>
         </div>
       </div>
